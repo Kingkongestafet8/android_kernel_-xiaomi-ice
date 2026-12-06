@@ -75,7 +75,7 @@ jobs:
             fi
           fi
 
-      - name: Integrasi KernelSU
+      - name: Integrasi KernelSU & Patch Source
         run: |
           curl -LSs "https://raw.githubusercontent.com/tiann/KernelSU/${{ github.event.inputs.ksu_version }}/kernel/setup.sh" \
             | bash -s "${{ github.event.inputs.ksu_version }}"
@@ -90,13 +90,37 @@ jobs:
             echo "CONFIG_OVERLAY_FS=y" >> "$DEFCONFIG_PATH"
           fi
 
+          python3 - << 'EOF'
+          import os
+          tuning_file = "kernel/sched/extension/tuning.c"
+          if os.path.isfile(tuning_file):
+              with open(tuning_file, "r", errors="ignore") as f:
+                  t_lines = f.readlines()
+              new_lines = []
+              i = 0
+              patched = False
+              while i < len(t_lines):
+                  if (
+                      i + 2 < len(t_lines)
+                      and t_lines[i].strip() == "}"
+                      and "return cpu_prefer;" in t_lines[i + 1]
+                      and t_lines[i + 2].strip() == "}"
+                  ):
+                      print(f"Menghapus kurung kurawal berlebih pada {tuning_file} baris {i+1}")
+                      patched = True
+                      i += 1
+                      continue
+                  new_lines.append(t_lines[i])
+                  i += 1
+              if patched:
+                  with open(tuning_file, "w") as f:
+                      f.writelines(new_lines)
+          EOF
+
       - name: Konfigurasi Defconfig & Aktifkan Guard Kconfig
         run: |
           export ARCH=arm64
           export SUBARCH=arm64
-          echo "=== DAFTAR DEFCONFIG TERSEDIA ==="
-          find arch/arm64/configs -maxdepth 3 -type f | sort
-
           make O=out ARCH=arm64 "${{ github.event.inputs.defconfig }}"
 
           python3 - << 'EOF'
@@ -294,4 +318,3 @@ jobs:
           name: ${{ steps.pack.outputs.zip_name }}
           path: ${{ steps.pack.outputs.zip_name }}
           retention-days: 14
-          
