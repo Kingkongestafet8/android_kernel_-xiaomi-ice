@@ -320,8 +320,9 @@ jobs:
             LLVM_IAS=1
           )
 
-          # Generate flask.h lebih dulu sebelum kompilasi paralel KernelSU
-          make "${MAKE_ARGS[@]}" security/selinux/flask.h 2>&1 | tee "$GITHUB_WORKSPACE/build.log"
+          # Generate header SELinux (flask.h) & prepare sebelum kompilasi paralel
+          make "${MAKE_ARGS[@]}" prepare 2>&1 | tee "$GITHUB_WORKSPACE/build.log"
+          make "${MAKE_ARGS[@]}" security/selinux/ 2>&1 | tee -a "$GITHUB_WORKSPACE/build.log"
 
           # Kompilasi kernel penuh
           make -j"$(nproc --all)" "${MAKE_ARGS[@]}" \
