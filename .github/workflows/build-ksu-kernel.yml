@@ -27,7 +27,7 @@ on:
           - "KernelSU-Next"
           - "KernelSU-v0.9.5"
       ksu_branch:
-        description: "Branch/tag KernelSU (kosongkan = default sesuai varian)"
+        description: "Branch/tag KernelSU (kosongkan = branch default repo)"
         required: false
         type: string
         default: ""
@@ -152,9 +152,11 @@ jobs:
 
           rm -rf drivers/kernelsu KernelSU KernelSU-Next
           if [ "$VARIANT" = "KernelSU-Next" ]; then
-            REF="${REF:-next}"
             git clone https://github.com/rifsxd/KernelSU-Next.git KernelSU-Next
-            git -C KernelSU-Next checkout "$REF"
+            if [ -n "$REF" ]; then
+              git -C KernelSU-Next checkout "$REF"
+            fi
+            REF="$(git -C KernelSU-Next describe --tags --always)"
             ln -sfn ../KernelSU-Next/kernel drivers/kernelsu
             KSU_DIR="KernelSU-Next"
           else
@@ -321,7 +323,7 @@ jobs:
           # Generate flask.h lebih dulu sebelum kompilasi paralel KernelSU
           make "${MAKE_ARGS[@]}" security/selinux/flask.h 2>&1 | tee "$GITHUB_WORKSPACE/build.log"
 
-          # Kompilasi kernel penuh (pipefail aktif sehingga error langsung terdeteksi)
+          # Kompilasi kernel penuh
           make -j"$(nproc --all)" "${MAKE_ARGS[@]}" \
             KCFLAGS="-O2 -pipe -Wno-error -Wno-implicit-function-declaration -Wno-implicit-int -Wno-format -Wno-unknown-warning-option" \
             2>&1 | tee -a "$GITHUB_WORKSPACE/build.log"
