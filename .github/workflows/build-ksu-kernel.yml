@@ -1,4 +1,4 @@
-name: ReSukiSU 4.19 Build (Xiaomi ice)
+name: Build KernelSU Xiaomi ice (4.19)
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}-ice-4.19
@@ -6,10 +6,8 @@ concurrency:
 
 env:
   TZ: Asia/Jakarta
-  ANDROID_VERSION: 'android12'
-  KERNEL_VERSION: '4.19'
   DEVICE_CODENAME: 'ice'
-  CCACHE_KEY: ccache-resukisu-ice-4.19
+  CCACHE_KEY: ccache-ice-4.19
 
 on:
   workflow_dispatch:
@@ -28,17 +26,21 @@ on:
         description: 'Nama defconfig (kosongkan untuk deteksi otomatis)'
         required: false
         type: string
-        default: 'ice_defconfig'
-      SUSFS:
-        description: 'Enable SuSFS (branch kernel-4.19)'
+        default: ''
+      ksu_variant:
+        description: 'Varian KernelSU (KernelSU-Next paling stabil untuk 4.19 non-GKI)'
         required: true
-        type: boolean
-        default: false
-      KPM:
-        description: 'Enable KPM (Kernel Patch Module)'
-        required: true
-        type: boolean
-        default: false
+        type: choice
+        default: 'ReSukiSU'
+        options:
+          - 'ReSukiSU'
+          - 'KernelSU-Next'
+          - 'KernelSU-v0.9.5'
+      ksu_branch:
+        description: 'Branch/tag KSU (kosongkan = otomatis sesuai varian)'
+        required: false
+        type: string
+        default: ''
       zram_comp:
         description: 'ZRAM default compressor'
         required: true
@@ -46,11 +48,10 @@ on:
         default: 'lz4'
         options:
           - 'lz4'
-          - 'lz4kd'
           - 'zstd'
           - 'lzo-rle'
       bbr_enable:
-        description: "Enable TCP BBR/Brutal (false=off, true=add, default=set as default)"
+        description: 'Enable TCP BBR (false=off, true=add, default=set default)'
         required: true
         type: choice
         default: 'true'
@@ -58,86 +59,18 @@ on:
           - 'false'
           - 'true'
           - 'default'
-      adios_enable:
-        description: 'Enable ADIOS IO Scheduler'
-        required: true
-        type: boolean
-        default: false
-      rekernel_enable:
-        description: 'Enable Re-Kernel Support'
-        required: true
-        type: boolean
-        default: false
-      baseband_guard:
-        description: 'Enable Baseband Guard'
-        required: true
-        type: boolean
-        default: false
-      lto_type:
-        description: 'LTO Optimization (none = tercepat & paling stabil untuk 4.19, thin = ThinLTO)'
-        required: true
-        type: choice
-        default: 'none'
-        options:
-          - 'none'
-          - 'thin'
-      zram_writeback:
-        description: 'Enable ZRAM Writeback'
-        required: true
-        type: boolean
-        default: false
-      schedutil_opt:
-        description: 'Enable SchedUtil optimizations'
-        required: true
-        type: boolean
-        default: false
-      f2fs_opt:
-        description: 'F2FS Optimizations'
-        required: true
-        type: boolean
-        default: false
-      wireguard:
-        description: 'Enable WireGuard VPN support'
+      droidspaces_enable:
+        description: 'Enable Droidspaces (SYSVIPC + PID_NS + POSIX_MQUEUE)'
         required: true
         type: boolean
         default: true
-      netfilter_full:
-        description: 'Full Netfilter (conntrack, NAT, hashlimit)'
-        required: true
-        type: boolean
-        default: false
-      lrng_enable:
-        description: 'Enable LRNG v59'
-        required: true
-        type: boolean
-        default: false
       wakelock_blocker:
-        description: 'Enable Wakelock Blocker'
+        description: 'Enable Wakelock PM GC'
         required: true
         type: boolean
         default: true
       github_release:
         description: 'Create GitHub Release'
-        required: true
-        type: boolean
-        default: false
-      droidspaces_enable:
-        description: 'Enable Droidspaces (SYSVIPC + PID_NS + POSIX_MQUEUE untuk proot-distro)'
-        required: true
-        type: boolean
-        default: true
-      ip_set_enable:
-        description: 'Enable IP_SET + IPv6 NAT'
-        required: true
-        type: boolean
-        default: false
-      ttl_enable:
-        description: 'Enable TTL/HL Target (hide tethering)'
-        required: true
-        type: boolean
-        default: false
-      mem_opt_patches:
-        description: 'Enable memory/scheduler optimization patches (WildKernels)'
         required: true
         type: boolean
         default: false
@@ -152,33 +85,19 @@ jobs:
       ak3name: ${{ steps.create_zip.outputs.ak3name }}
     permissions:
       actions: write
-      contents: read
-    steps:
-      - name: 🧠 Add swap space
-        run: |
-          sudo fallocate -l 10G /mnt/swap_lto || sudo dd if=/dev/zero of=/mnt/swap_lto bs=1M count=10240
-          sudo chmod 600 /mnt/swap_lto
-          sudo mkswap /mnt/swap_lto
-          sudo swapon /mnt/swap_lto
-          echo "── swap after ──"; free -h
+      contents: write
 
-      - name: Cache Clang (AOSP r383902 for 4.19)
+    steps:
+      - name: Cache Clang (AOSP r383902)
         id: clang-cache
         uses: actions/cache@v4
         with:
           path: kernel_workspace/clang
           key: aosp-clang-r383902-4.19
 
-      - name: Install dependencies & Init Source
+      - name: Install Dependencies & Clone Source
         run: |
-          echo "Relocating heavy folders for background deletion..."
-          sudo mv /usr/share/dotnet /usr/share/dotnet_trash 2>/dev/null || true
-          sudo mv /usr/local/lib/android /usr/local/lib/android_trash 2>/dev/null || true
-          sudo mv /opt/ghc /opt/ghc_trash 2>/dev/null || true
-          sudo mv /usr/lib/jvm /usr/lib/jvm_trash 2>/dev/null || true
-          (sudo nice -n 19 ionice -c 3 rm -rf /usr/share/dotnet_trash /usr/local/lib/android_trash /opt/ghc_trash /usr/lib/jvm_trash) &
-
-          rm -rf kernel_workspace/common kernel_workspace/out 2>/dev/null || true
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL || true
           mkdir -p kernel_workspace/clang
           cd kernel_workspace
 
@@ -191,7 +110,6 @@ jobs:
           sudo ln -sf /usr/lib/x86_64-linux-gnu/libtinfo.so.6 /usr/lib/x86_64-linux-gnu/libtinfo.so.5
           sudo ln -sf /usr/lib/x86_64-linux-gnu/libncurses.so.6 /usr/lib/x86_64-linux-gnu/libncurses.so.5
 
-          echo "Cloning Xiaomi ice (4.19) kernel source..."
           git clone --depth=1 --single-branch -b "${{ inputs.kernel_branch }}" \
             "${{ inputs.kernel_repo }}" common
 
@@ -202,28 +120,21 @@ jobs:
           : > common/.scmversion
 
           if [ "${{ steps.clang-cache.outputs.cache-hit }}" != "true" ]; then
-            echo "Downloading AOSP clang-r383902 (sesuai kernel 4.19 MTK)..."
-            mkdir -p clang
             curl -fL --retry 5 --retry-delay 10 \
               "https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/fcce3268397ce68ee36f9c52f3a55630897328b3/clang-r383902.tar.gz" \
-              -o /dev/shm/aosp-clang.tar.gz
-            tar -C clang -xf /dev/shm/aosp-clang.tar.gz
-            rm -f /dev/shm/aosp-clang.tar.gz
-          else
-            echo "Clang restored from cache."
+              -o /tmp/aosp-clang.tar.gz
+            tar -C clang -xf /tmp/aosp-clang.tar.gz
+            rm -f /tmp/aosp-clang.tar.gz
           fi
+          df -h
 
-          echo "Source and tools initialized successfully!"
-
-      - name: Configure CCache Directory
+      - name: Configure CCache
         run: |
           echo "CCACHE_DIR=$HOME/.ccache_ice_4.19" >> $GITHUB_ENV
-          echo "CCACHE_MAXSIZE=10G" >> $GITHUB_ENV
-          df -h
+          mkdir -p "$HOME/.ccache_ice_4.19"
 
       - name: Restore CCache
         uses: actions/cache/restore@v4
-        id: ccache-restore
         with:
           path: ${{ env.CCACHE_DIR }}
           key: ${{ env.CCACHE_KEY }}-${{ runner.os }}-${{ github.ref_name }}-${{ github.run_id }}
@@ -232,47 +143,54 @@ jobs:
             ${{ env.CCACHE_KEY }}-${{ runner.os }}-
             ${{ env.CCACHE_KEY }}-
 
-      - name: Init and Config CCache
-        run: |
-          export CCACHE_DIR="${{ env.CCACHE_DIR }}"
-          mkdir -p "$CCACHE_DIR"
-          ccache -M "${{ env.CCACHE_MAXSIZE }}"
-          ccache -o compression=true
-          ccache -o compiler_check=none
-          ccache -o hash_dir=false
-          ccache -o direct_mode=true
-          ccache -o depend_mode=false
-          ccache -o base_dir="${{ github.workspace }}"
-          ccache -o sloppiness=file_stat_matches,include_file_ctime,include_file_mtime,pch_defines,file_macro,time_macros,locale
-          ccache -s
-
-      - name: ⚡ Setup ReSukiSU (4.19)
+      - name: Setup KernelSU (${{ inputs.ksu_variant }})
         id: ksu_version
+        working-directory: kernel_workspace/common
         run: |
-          cd kernel_workspace/common
-          echo "🛠️ Setting up ReSukiSU (main)..."
-          curl -LSs "https://raw.githubusercontent.com/ReSukiSU/ReSukiSU/main/kernel/setup.sh" | bash -s main
-          cd KernelSU
-          KSU_VERSION_COUNT=$(git rev-list --count HEAD)
-          export KSUVER=$(expr $KSU_VERSION_COUNT + 37185)
+          VARIANT="${{ inputs.ksu_variant }}"
+          REF="${{ inputs.ksu_branch }}"
+
+          if [ "$VARIANT" == "ReSukiSU" ]; then
+            REF="${REF:-main}"
+            curl -LSs "https://raw.githubusercontent.com/ReSukiSU/ReSukiSU/${REF}/kernel/setup.sh" | bash -s "$REF"
+            KSU_DIR="KernelSU"
+          elif [ "$VARIANT" == "KernelSU-Next" ]; then
+            REF="${REF:-next}"
+            git clone https://github.com/rifsxd/KernelSU-Next.git KernelSU-Next
+            git -C KernelSU-Next checkout "$REF"
+            ln -sfn ../KernelSU-Next/kernel drivers/kernelsu
+            grep -q 'kernelsu' drivers/Makefile || printf '\nobj-$(CONFIG_KSU) += kernelsu/\n' >> drivers/Makefile
+            grep -q 'drivers/kernelsu/Kconfig' drivers/Kconfig || sed -i '/^endmenu/i source "drivers/kernelsu/Kconfig"' drivers/Kconfig
+            KSU_DIR="KernelSU-Next"
+          else
+            REF="${REF:-v0.9.5}"
+            git clone https://github.com/tiann/KernelSU.git KernelSU
+            git -C KernelSU checkout "$REF"
+            ln -sfn ../KernelSU/kernel drivers/kernelsu
+            grep -q 'kernelsu' drivers/Makefile || printf '\nobj-$(CONFIG_KSU) += kernelsu/\n' >> drivers/Makefile
+            grep -q 'drivers/kernelsu/Kconfig' drivers/Kconfig || sed -i '/^endmenu/i source "drivers/kernelsu/Kconfig"' drivers/Kconfig
+            KSU_DIR="KernelSU"
+          fi
+
+          KSUVER=$(git -C "$KSU_DIR" rev-list --count HEAD)
           echo "KSUVER=$KSUVER" >> $GITHUB_ENV
           echo "ksuver=$KSUVER" >> $GITHUB_OUTPUT
-          echo "✅ ReSukiSU $(git rev-parse --short HEAD) (ver $KSUVER)"
+          echo "KSU_VARIANT_USED=$VARIANT" >> $GITHUB_ENV
+          echo "✅ $VARIANT ($REF) terpasang (commit count: $KSUVER)"
 
-      - name: Detect Kernel Version & Base Defconfig
+      - name: Detect Kernel Version & Defconfig
         id: kver_detect
         working-directory: kernel_workspace/common
         run: |
-          KVER=$(make -s kernelversion 2>/dev/null || awk '/^VERSION *=/{v=$3} /^PATCHLEVEL *=/{p=$3} /^SUBLEVEL *=/{s=$3} END{print v"."p"."s}' Makefile)
+          KVER=$(awk '/^VERSION *=/{v=$3} /^PATCHLEVEL *=/{p=$3} /^SUBLEVEL *=/{s=$3} END{print v"."p"."s}' Makefile)
           echo "KVER=$KVER" >> $GITHUB_ENV
           echo "kver=$KVER" >> $GITHUB_OUTPUT
-          echo "Detected Kernel Version: $KVER"
+          echo "Kernel Version: $KVER"
 
           CFG_DIR="arch/arm64/configs"
           TARGET_CFG="${{ inputs.defconfig }}"
 
           if [ -z "$TARGET_CFG" ] || [ ! -f "$CFG_DIR/$TARGET_CFG" ]; then
-            echo "Mencari defconfig otomatis untuk Xiaomi ice / MT6761..."
             FOUND_CFG="$(cd "$CFG_DIR" && find . -type f -name '*defconfig*' | sed 's|^\./||' | sort | grep -Ei 'ice' | grep -vi 'debug' | head -n 1 || true)"
 
             if [ -z "$FOUND_CFG" ]; then
@@ -283,296 +201,27 @@ jobs:
             fi
 
             if [ -z "$FOUND_CFG" ]; then
-              FOUND_CFG="$(cd "$CFG_DIR" && find . -type f -name '*defconfig*' | sed 's|^\./||' | sort | grep -Ei 'k61v1|mgk_64' | grep -vi 'debug' | head -n 1 || true)"
+              FOUND_CFG="$(cd "$CFG_DIR" && find . -type f -name '*defconfig*' | sed 's|^\./||' | sort | grep -Ei 'k61v1|mgk_64|a1' | grep -vi 'debug' | head -n 1 || true)"
             fi
 
             TARGET_CFG="$FOUND_CFG"
           fi
 
           if [ -z "$TARGET_CFG" ] || [ ! -f "$CFG_DIR/$TARGET_CFG" ]; then
-            echo "::error::Defconfig tidak ditemukan di $CFG_DIR! Daftar yang tersedia:"
+            echo "::error::Defconfig tidak ditemukan! Daftar file di $CFG_DIR:"
             find "$CFG_DIR" -type f | sed "s|^$CFG_DIR/||" | sort
             exit 1
           fi
 
-          echo "BASE_DEFCONFIG=$TARGET_CFG" >> $GITHUB_ENV
-          cp "$CFG_DIR/$TARGET_CFG" "$CFG_DIR/resukisu_ice_defconfig"
-          echo "✅ Base defconfig dipilih: $TARGET_CFG -> resukisu_ice_defconfig"
+          echo "TARGET_DEFCONFIG=$TARGET_CFG" >> $GITHUB_ENV
+          echo "✅ Defconfig terpilih: $TARGET_CFG"
 
-      - name: 🔧 Setup Patches (4.19)
-        run: |
-          cd kernel_workspace
-          if [ "${{ github.event.inputs.SUSFS }}" == "true" ]; then
-            git clone --depth=1 -b kernel-4.19 https://gitlab.com/simonpunk/susfs4ksu.git || true
-          fi
-          git clone --depth=1 https://github.com/ShirkNeko/SukiSU_patch.git &
-          git clone --depth=1 https://github.com/TheWildJames/kernel_patches.git wildkernels_patches &
-          wait
-
-          cd ./common
-
-          if [ "${{ github.event.inputs.SUSFS }}" == "true" ] && [ -d "../susfs4ksu/kernel_patches" ]; then
-            cp ../susfs4ksu/kernel_patches/fs/* ./fs/ 2>/dev/null || true
-            cp ../susfs4ksu/kernel_patches/include/linux/* ./include/linux/ 2>/dev/null || true
-            SUSFS_PATCH=$(ls ../susfs4ksu/kernel_patches/50_add_susfs_in_kernel-4.19*.patch 2>/dev/null | head -n 1)
-            if [ -n "$SUSFS_PATCH" ]; then
-              echo "📦 Applying SUSFS 4.19 patch..."
-              if patch -p1 -F 3 --forward < "$SUSFS_PATCH"; then
-                echo "SUSFS_READY=true" >> $GITHUB_ENV
-                echo "✅ SUSFS 4.19 applied cleanly"
-              else
-                echo "⚠️ SUSFS patch tidak cocok sepenuhnya dengan tree MTK 4.19 ini, melewati aktivasi SUSFS agar build tidak gagal"
-                echo "SUSFS_READY=false" >> $GITHUB_ENV
-              fi
-            fi
-          fi
-
-      - name: ⚙️ Configure Kernel Options (ice 4.19)
-        working-directory: kernel_workspace/common
-        run: |
-          DEFCONFIG="arch/arm64/configs/resukisu_ice_defconfig"
-
-          echo "CONFIG_KSU=y" >> "$DEFCONFIG"
-          echo "CONFIG_TMPFS_XATTR=y" >> "$DEFCONFIG"
-          echo "CONFIG_TMPFS_POSIX_ACL=y" >> "$DEFCONFIG"
-          echo "CONFIG_CC_OPTIMIZE_FOR_PERFORMANCE=y" >> "$DEFCONFIG"
-          echo 'CONFIG_KSU_FULL_NAME_FORMAT="v%KSU_VERSION%-%COMMIT_SHA%@ice-4.19"' >> "$DEFCONFIG"
-
-          # Aktifkan manual hook hanya jika memang sudah di-patch di fs/exec.c; jika tidak, pakai kprobe
-          if grep -q "ksu_handle_execveat" fs/exec.c 2>/dev/null; then
-            echo "CONFIG_KSU_MANUAL_HOOK=y" >> "$DEFCONFIG"
-          else
-            echo "CONFIG_KPROBES=y" >> "$DEFCONFIG"
-            echo "CONFIG_KPROBE_EVENTS=y" >> "$DEFCONFIG"
-            echo "CONFIG_KSU_KPROBES_HOOK=y" >> "$DEFCONFIG"
-          fi
-
-          if [ "${{ github.event.inputs.KPM }}" == "true" ]; then
-            echo "CONFIG_KPM=y" >> "$DEFCONFIG"
-          fi
-
-          if [ "${{ github.event.inputs.SUSFS }}" == "true" ] && [ "${{ env.SUSFS_READY }}" == "true" ]; then
-            echo "📦 Enabling SUSFS features..."
-            cat >> "$DEFCONFIG" << 'EOF'
-          CONFIG_KSU_SUSFS=y
-          CONFIG_KSU_SUSFS_SUS_PATH=y
-          CONFIG_KSU_SUSFS_SUS_MOUNT=y
-          CONFIG_KSU_SUSFS_SUS_KSTAT=y
-          CONFIG_KSU_SUSFS_SPOOF_UNAME=y
-          CONFIG_KSU_SUSFS_ENABLE_LOG=y
-          CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS=y
-          CONFIG_KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG=y
-          CONFIG_KSU_SUSFS_OPEN_REDIRECT=y
-          CONFIG_KSU_SUSFS_SUS_MAP=y
-          CONFIG_KSU_SUSFS_HAS_MAGIC_MOUNT=y
-          CONFIG_KSU_SUSFS_AUTO_ADD_SUS_KSU_DEFAULT_MOUNT=y
-          CONFIG_KSU_SUSFS_AUTO_ADD_SUS_BIND_MOUNT=y
-          CONFIG_KSU_SUSFS_TRY_UMOUNT=y
-          CONFIG_KSU_SUSFS_AUTO_ADD_TRY_UMOUNT_FOR_BIND_MOUNT=y
-          CONFIG_KSU_SUSFS_SUS_OVERLAYFS=n
-          CONFIG_KSU_SUSFS_SUS_SU=n
-          EOF
-          fi
-
-      - name: 🗜️ Configure ZRAM compressor
-        working-directory: kernel_workspace/common
-        run: |
-          COMP="${{ github.event.inputs.zram_comp }}"
-          DEF="arch/arm64/configs/resukisu_ice_defconfig"
-          echo "ZRAM default compressor: $COMP"
-          case "$COMP" in
-            lz4)
-              echo 'CONFIG_CRYPTO_LZ4=y' >> "$DEF"
-              echo 'CONFIG_ZRAM_DEF_COMP_LZ4=y' >> "$DEF"
-              echo 'CONFIG_ZRAM_DEF_COMP="lz4"' >> "$DEF"
-              ;;
-            lz4kd)
-              cp -r ../SukiSU_patch/other/zram/lz4k/include/linux/* ./include/linux/ 2>/dev/null || true
-              cp -r ../SukiSU_patch/other/zram/lz4k/lib/* ./lib/ 2>/dev/null || true
-              cp -r ../SukiSU_patch/other/zram/lz4k/crypto/* ./crypto/ 2>/dev/null || true
-              if [ -f "../SukiSU_patch/other/zram/zram_patch/4.19/lz4kd.patch" ]; then
-                patch -p1 -F 3 --forward < ../SukiSU_patch/other/zram/zram_patch/4.19/lz4kd.patch || true
-              fi
-              for c in CONFIG_ZSMALLOC=y CONFIG_CRYPTO_LZ4HC=y CONFIG_CRYPTO_LZ4K=y CONFIG_CRYPTO_LZ4KD=y CONFIG_CRYPTO_842=y CONFIG_ZRAM_DEF_COMP_LZ4=y; do
-                echo "$c" >> "$DEF"
-              done
-              ;;
-            zstd)
-              echo 'CONFIG_CRYPTO_ZSTD=y' >> "$DEF"
-              echo 'CONFIG_ZRAM_DEF_COMP_ZSTD=y' >> "$DEF"
-              echo 'CONFIG_ZRAM_DEF_COMP="zstd"' >> "$DEF"
-              ;;
-            *)
-              echo "Leaving stock ZRAM default (lzo-rle)."
-              ;;
-          esac
-
-      - name: Configure Optional Features (ZRAM, SchedUtil, Droidspaces, Netfilter, BBR, LTO, BBG)
-        working-directory: kernel_workspace/common
-        run: |
-          DEF="arch/arm64/configs/resukisu_ice_defconfig"
-
-          if [ "${{ github.event.inputs.zram_writeback }}" == "true" ]; then
-            echo "CONFIG_ZRAM_WRITEBACK=y" >> "$DEF"
-            echo "CONFIG_ZRAM_MEMORY_TRACKING=y" >> "$DEF"
-          fi
-
-          if [ "${{ github.event.inputs.schedutil_opt }}" == "true" ]; then
-            echo "CONFIG_CPU_FREQ_GOV_SCHEDUTIL=y" >> "$DEF"
-            echo "CONFIG_CPU_FREQ_DEFAULT_GOV_SCHEDUTIL=y" >> "$DEF"
-          fi
-
-          if [ "${{ github.event.inputs.mem_opt_patches }}" == "true" ]; then
-            PATCHES_DIR="../wildkernels_patches/common"
-            for patch in optimized_mem_operations.patch file_struct_8bytes_align.patch reduce_cache_pressure.patch \
-                         mem_opt_prefetch.patch optimise_memcmp.patch minimise_wakeup_time.patch int_sqrt.patch \
-                         force_tcp_nodelay.patch reduce_freeze_timeout.patch clear_page_16bytes_align.patch; do
-              if [ -f "$PATCHES_DIR/$patch" ] && patch -p1 --forward --batch --dry-run < "$PATCHES_DIR/$patch" >/dev/null 2>&1; then
-                patch -p1 --forward --batch < "$PATCHES_DIR/$patch" && echo "✅ $patch"
-              fi
-            done
-          fi
-
-          if [ "${{ github.event.inputs.droidspaces_enable }}" == "true" ]; then
-            cat >> "$DEF" << 'EOF'
-          CONFIG_SYSVIPC=y
-          CONFIG_DEVTMPFS=y
-          CONFIG_PID_NS=y
-          CONFIG_POSIX_MQUEUE=y
-          CONFIG_NETFILTER_XT_TARGET_REJECT=y
-          CONFIG_NETFILTER_XT_TARGET_LOG=y
-          CONFIG_NETFILTER_XT_MATCH_RECENT=y
-          EOF
-          fi
-
-          if [ "${{ github.event.inputs.ip_set_enable }}" == "true" ]; then
-            cat >> "$DEF" << 'EOF'
-          CONFIG_BPF_STREAM_PARSER=y
-          CONFIG_IP_SET=y
-          CONFIG_IP_SET_MAX=65534
-          CONFIG_IP_SET_BITMAP_IP=y
-          CONFIG_IP_SET_BITMAP_IPMAC=y
-          CONFIG_IP_SET_BITMAP_PORT=y
-          CONFIG_IP_SET_HASH_IP=y
-          CONFIG_IP_SET_HASH_IPMARK=y
-          CONFIG_IP_SET_HASH_IPPORT=y
-          CONFIG_IP_SET_HASH_IPPORTIP=y
-          CONFIG_IP_SET_HASH_IPPORTNET=y
-          CONFIG_IP_SET_HASH_IPMAC=y
-          CONFIG_IP_SET_HASH_MAC=y
-          CONFIG_IP_SET_HASH_NETPORTNET=y
-          CONFIG_IP_SET_HASH_NET=y
-          CONFIG_IP_SET_HASH_NETNET=y
-          CONFIG_IP_SET_HASH_NETPORT=y
-          CONFIG_IP_SET_HASH_NETIFACE=y
-          CONFIG_IP_SET_LIST_SET=y
-          CONFIG_NETFILTER_XT_MATCH_ADDRTYPE=y
-          CONFIG_NETFILTER_XT_SET=y
-          CONFIG_IP6_NF_NAT=y
-          CONFIG_IP6_NF_TARGET_MASQUERADE=y
-          EOF
-          fi
-
-          if [ "${{ github.event.inputs.ttl_enable }}" == "true" ]; then
-            cat >> "$DEF" << 'EOF'
-          CONFIG_IP_NF_TARGET_TTL=y
-          CONFIG_IP6_NF_TARGET_HL=y
-          CONFIG_IP6_NF_MATCH_HL=y
-          EOF
-          fi
-
-          if [ "${{ github.event.inputs.f2fs_opt }}" == "true" ]; then
-            cat >> "$DEF" << 'EOF'
-          CONFIG_F2FS_FS=y
-          CONFIG_F2FS_STAT_FS=y
-          CONFIG_F2FS_FS_XATTR=y
-          CONFIG_F2FS_FS_POSIX_ACL=y
-          CONFIG_F2FS_FS_SECURITY=y
-          EOF
-          fi
-
-          if [ "${{ github.event.inputs.wireguard }}" == "true" ]; then
-            echo "CONFIG_WIREGUARD=y" >> "$DEF"
-          fi
-
-          if [ "${{ github.event.inputs.netfilter_full }}" == "true" ]; then
-            cat >> "$DEF" << 'EOF'
-          CONFIG_NF_CONNTRACK=y
-          CONFIG_NF_CONNTRACK_MARK=y
-          CONFIG_NF_CONNTRACK_ZONES=y
-          CONFIG_NF_CONNTRACK_TIMESTAMP=y
-          CONFIG_NF_CONNTRACK_EVENTS=y
-          CONFIG_NF_CONNTRACK_TIMEOUT=y
-          CONFIG_NF_CONNTRACK_LABELS=y
-          CONFIG_NF_NAT=y
-          CONFIG_NF_NAT_MASQUERADE=y
-          CONFIG_NETFILTER_XT_MATCH_HASHLIMIT=y
-          CONFIG_NETFILTER_XT_MATCH_CONNTRACK=y
-          CONFIG_NETFILTER_XT_MATCH_CONNLIMIT=y
-          CONFIG_NETFILTER_XT_MATCH_STATE=y
-          CONFIG_NETFILTER_XT_TARGET_MASQUERADE=y
-          CONFIG_NETFILTER_XT_TARGET_REDIRECT=y
-          EOF
-          fi
-
-          if [ "${{ github.event.inputs.lrng_enable }}" == "true" ] && [ -d drivers/char/lrng ]; then
-            git clone --depth=1 https://github.com/smuellerDD/lrng.git /tmp/lrng_src
-            cp -r /tmp/lrng_src/drivers/char/lrng/* drivers/char/lrng/
-            echo "CONFIG_LRNG=y" >> "$DEF"
-          fi
-
-          if [ "${{ github.event.inputs.wakelock_blocker }}" == "true" ]; then
-            echo "CONFIG_PM_WAKELOCKS=y" >> "$DEF"
-            echo "CONFIG_PM_WAKELOCKS_GC=y" >> "$DEF"
-            echo "CONFIG_PM_WAKELOCKS_LIMIT=100" >> "$DEF"
-          fi
-
-          if [[ "${{ github.event.inputs.bbr_enable }}" != "false" ]]; then
-            echo "CONFIG_TCP_CONG_ADVANCED=y" >> "$DEF"
-            echo "CONFIG_TCP_CONG_BBR=y" >> "$DEF"
-            echo "CONFIG_TCP_CONG_CUBIC=y" >> "$DEF"
-            echo "CONFIG_TCP_CONG_WESTWOOD=y" >> "$DEF"
-            echo "CONFIG_TCP_CONG_HTCP=y" >> "$DEF"
-            echo "CONFIG_NET_SCH_FQ=y" >> "$DEF"
-            echo "CONFIG_NET_SCH_FQ_CODEL=y" >> "$DEF"
-            if [[ "${{ github.event.inputs.bbr_enable }}" == "default" ]]; then
-              echo 'CONFIG_DEFAULT_TCP_CONG="bbr"' >> "$DEF"
-            fi
-          fi
-
-          if [[ "${{ github.event.inputs.lto_type }}" == "thin" ]]; then
-            echo "CONFIG_LTO_CLANG=y" >> "$DEF"
-            echo "CONFIG_THINLTO=y" >> "$DEF"
-          else
-            echo "CONFIG_LTO_NONE=y" >> "$DEF"
-          fi
-
-          if [ "${{ github.event.inputs.adios_enable }}" == "true" ]; then
-            echo "CONFIG_MQ_IOSCHED_ADIOS=y" >> "$DEF"
-            echo "CONFIG_MQ_IOSCHED_DEFAULT_ADIOS=y" >> "$DEF"
-          fi
-
-          if [ "${{ github.event.inputs.rekernel_enable }}" == "true" ]; then
-            echo "CONFIG_REKERNEL=y" >> "$DEF"
-          fi
-
-          if [ "${{ github.event.inputs.baseband_guard }}" == "true" ]; then
-            echo "CONFIG_BBG=y" >> "$DEF"
-            curl -sSL https://github.com/cctv18/Baseband-guard/raw/master/setup.sh | bash || true
-            sed -i '/^config LSM$/,/^help$/{ /^[[:space:]]*default/ { /baseband_guard/! s/selinux/selinux,baseband_guard/ } }' security/Kconfig 2>/dev/null || true
-          fi
-
-          sed -i '/^CONFIG_LOCALVERSION=/d' "$DEF"
-          echo 'CONFIG_LOCALVERSION="-ReSukiSU-ice"' >> "$DEF"
-          echo "CONFIG_LOCALVERSION_AUTO=n" >> "$DEF"
-
-      - name: 🔨 Build Kernel (Xiaomi ice 4.19)
+      - name: Build Kernel (Xiaomi ice 4.19)
         run: |
           WORKDIR="$(pwd)"
           CLANG_BIN="$(dirname "$(find "$WORKDIR/kernel_workspace/clang" \( -type f -o -type l \) -path '*/bin/clang' -print -quit)")"
           export PATH="$CLANG_BIN:$PATH"
-          echo "Clang: $(clang --version | head -n 1)"
-          echo "LLD:   $(ld.lld --version | head -n 1)"
+          clang --version | head -n 1
 
           export ARCH=arm64
           export SUBARCH=arm64
@@ -580,13 +229,13 @@ jobs:
           export CROSS_COMPILE=aarch64-linux-gnu-
           export CROSS_COMPILE_COMPAT=arm-linux-gnueabi-
           export CCACHE_DIR="${{ env.CCACHE_DIR }}"
-          export CCACHE_IS_KERNEL_COMPILING=true
+          export CCACHE_MAXSIZE="8G"
 
-          mkdir -p /dev/shm/kout
+          mkdir -p out
           cd kernel_workspace/common
 
           MAKE_ARGS=(
-            O=/dev/shm/kout
+            O="$WORKDIR/out"
             ARCH=arm64
             CC="ccache clang"
             LD=ld.lld
@@ -604,89 +253,95 @@ jobs:
             LLVM_IAS=1
           )
 
-          # Generate .config dari resukisu_ice_defconfig
-          make "${MAKE_ARGS[@]}" resukisu_ice_defconfig
+          make "${MAKE_ARGS[@]}" "${{ env.TARGET_DEFCONFIG }}"
 
-          # Pastikan dependensi KSU, Kprobes, OverlayFS, dan SELinux aktif
-          ./scripts/config --file /dev/shm/kout/.config \
+          ./scripts/config --file "$WORKDIR/out/.config" \
             -e KSU -e OVERLAY_FS -e MODULES \
+            -e TMPFS_XATTR -e TMPFS_POSIX_ACL \
             -e KALLSYMS -e KALLSYMS_ALL \
             -e KPROBES -e FTRACE -e TRACING -e EVENT_TRACING -e PROBE_EVENTS -e KPROBE_EVENTS \
             -e AUDIT -e SECURITY -e SECURITY_NETWORK \
             -e SECURITY_SELINUX -e SECURITY_SELINUX_BOOTPARAM \
-            -e SECURITY_SELINUX_DEVELOP -e DEFAULT_SECURITY_SELINUX
+            -e SECURITY_SELINUX_DEVELOP -e DEFAULT_SECURITY_SELINUX \
+            --set-str LOCALVERSION "-${{ env.KSU_VARIANT_USED }}-ice" \
+            -d LOCALVERSION_AUTO
+
+          if grep -q "ksu_handle_execveat" fs/exec.c 2>/dev/null; then
+            ./scripts/config --file "$WORKDIR/out/.config" -e KSU_MANUAL_HOOK
+          else
+            ./scripts/config --file "$WORKDIR/out/.config" -e KSU_KPROBES_HOOK
+          fi
+
+          if [ "${{ inputs.zram_comp }}" == "lz4" ]; then
+            ./scripts/config --file "$WORKDIR/out/.config" -e CRYPTO_LZ4 -e ZRAM_DEF_COMP_LZ4 --set-str ZRAM_DEF_COMP "lz4"
+          elif [ "${{ inputs.zram_comp }}" == "zstd" ]; then
+            ./scripts/config --file "$WORKDIR/out/.config" -e CRYPTO_ZSTD -e ZRAM_DEF_COMP_ZSTD --set-str ZRAM_DEF_COMP "zstd"
+          fi
+
+          if [ "${{ inputs.droidspaces_enable }}" == "true" ]; then
+            ./scripts/config --file "$WORKDIR/out/.config" -e SYSVIPC -e DEVTMPFS -e PID_NS -e POSIX_MQUEUE
+          fi
+
+          if [ "${{ inputs.wakelock_blocker }}" == "true" ]; then
+            ./scripts/config --file "$WORKDIR/out/.config" -e PM_WAKELOCKS -e PM_WAKELOCKS_GC
+          fi
+
+          if [ "${{ inputs.bbr_enable }}" != "false" ]; then
+            ./scripts/config --file "$WORKDIR/out/.config" -e TCP_CONG_ADVANCED -e TCP_CONG_BBR -e NET_SCH_FQ -e NET_SCH_FQ_CODEL
+            if [ "${{ inputs.bbr_enable }}" == "default" ]; then
+              ./scripts/config --file "$WORKDIR/out/.config" --set-str DEFAULT_TCP_CONG "bbr"
+            fi
+          fi
 
           make "${MAKE_ARGS[@]}" olddefconfig
 
           for req in CONFIG_KSU CONFIG_KPROBES CONFIG_KPROBE_EVENTS CONFIG_OVERLAY_FS CONFIG_SECURITY_SELINUX; do
-            if ! grep -q "^${req}=y" /dev/shm/kout/.config; then
+            if ! grep -q "^${req}=y" "$WORKDIR/out/.config"; then
               echo "::error::${req} gagal aktif setelah olddefconfig!"
               exit 1
             fi
           done
 
           # Pre-generate flask.h sebelum kompilasi paralel KSU
-          make "${MAKE_ARGS[@]}" security/selinux/flask.h
+          make "${MAKE_ARGS[@]}" security/selinux/flask.h 2>&1 | tee "$WORKDIR/build.log"
 
-          # Kompilasi penuh (Image.gz-dtb / Image.gz / dtbs)
-          make -j$(nproc --all) "${MAKE_ARGS[@]}" 2>&1 | tee /tmp/kbuild.log
+          # Kompilasi penuh
+          make -j$(nproc --all) "${MAKE_ARGS[@]}" KCFLAGS="-Wno-error" 2>&1 | tee -a "$WORKDIR/build.log"
 
-          echo "Kernel Compilation Complete!"
-          ccache -c
-          ccache -s
-          df -h
-
-      - name: 📦 Save New CCache
+      - name: Save CCache
         if: success()
         uses: actions/cache/save@v4
         with:
           path: ${{ env.CCACHE_DIR }}
           key: ${{ env.CCACHE_KEY }}-${{ runner.os }}-${{ github.ref_name }}-${{ github.run_id }}
 
-      - name: 🧩 Patch Kernel Image (KPM)
-        if: inputs.KPM
-        run: |
-          cd /dev/shm/kout/arch/arm64/boot
-          cp ${{ github.workspace }}/kernel_workspace/SukiSU_patch/kpm/patch_linux ./
-          chmod +x patch_linux
-          ./patch_linux
-          if [ -f oImage ]; then
-            rm -f Image patch_linux
-            mv oImage Image
-            echo "✅ KPM patched"
-          else
-            echo "❌ KPM patch failed"
-            exit 1
-          fi
-
-      - name: 🧠 Package AK3 ZIP (Xiaomi ice)
+      - name: Package AnyKernel3 ZIP
         id: create_zip
         run: |
-          BOOT_DIR="/dev/shm/kout/arch/arm64/boot"
+          BOOT_DIR="out/arch/arm64/boot"
           KERNEL_IMG=""
           for f in Image.gz-dtb Image.gz Image; do
             if [ -f "$BOOT_DIR/$f" ]; then
               KERNEL_IMG="$BOOT_DIR/$f"
-              echo "Kernel image terpilih: $f"
+              echo "Image terpilih: $f"
               break
             fi
           done
 
           if [ -z "$KERNEL_IMG" ]; then
-            echo "::error::Kernel Image tidak ditemukan di $BOOT_DIR"
+            echo "::error::File Image tidak ditemukan di $BOOT_DIR"
+            ls -la "$BOOT_DIR" || true
             exit 1
           fi
 
-          cd kernel_workspace
-          git clone https://github.com/osm0sis/AnyKernel3.git --depth=1
-          rm -rf ./AnyKernel3/.git ./AnyKernel3/.github
-          cd AnyKernel3
-          cp "$KERNEL_IMG" ./
+          git clone --depth=1 https://github.com/osm0sis/AnyKernel3.git AnyKernel3
+          rm -rf AnyKernel3/.git AnyKernel3/.github
+          cp "$KERNEL_IMG" AnyKernel3/
 
-          cat > anykernel.sh << 'EOF'
+          cat > AnyKernel3/anykernel.sh << 'EOF'
           ### AnyKernel3 Ramdisk Mod Script
           properties() { '
-          kernel.string=ReSukiSU-ice-4.19
+          kernel.string=KernelSU-ice-4.19
           do.devicecheck=1
           do.modules=0
           do.systemless=0
@@ -715,127 +370,39 @@ jobs:
           write_boot;
           EOF
 
-          KSU_TYPENAME="ReSukiSU"
-          FULL_VERSION="${{ env.KVER }}-ReSukiSU-ice"
-          AK3_NAME="AnyKernel3_${KSU_TYPENAME}_${{ env.KSUVER }}_${{ env.KVER }}_ice.zip"
-          zip -r9 "../$AK3_NAME" ./* -x README.md '*placeholder'
+          mkdir -p artifacts
+          AK3_NAME="AnyKernel3_${{ env.KSU_VARIANT_USED }}_${{ env.KSUVER }}_${{ env.KVER }}_ice.zip"
+          (cd AnyKernel3 && zip -r9 "../artifacts/$AK3_NAME" . -x README.md '*placeholder')
+          cp "$KERNEL_IMG" artifacts/
+          cp out/.config artifacts/defconfig_final
+          cp build.log artifacts/
           echo "ak3name=$AK3_NAME" >> $GITHUB_OUTPUT
 
-          TIME_NOW="$(TZ='Asia/Jakarta' date +'%Y-%m-%d %H:%M:%S')"
-          cat > ./ak3.log << EOF
-          Author: $GITHUB_ACTOR
-          Device: Xiaomi Redmi A1 (ice)
-          Repo: $GITHUB_REPOSITORY
-          Branch: $GITHUB_REF_NAME
-          Run ID: $GITHUB_RUN_ID
-          Commit: $GITHUB_SHA
-          Time: $TIME_NOW
-          Kernel Ver: $FULL_VERSION
-          KSU Branch: ${KSU_TYPENAME}
-          KSU Ver: ${KSUVER}
-          SuSFS: ${{ github.event.inputs.SUSFS }}
-          KPM: ${{ github.event.inputs.KPM }}
-          ZRAM comp: ${{ github.event.inputs.zram_comp }}
-          BBR: ${{ github.event.inputs.bbr_enable }}
-          ADIOS: ${{ github.event.inputs.adios_enable }}
-          Re-Kernel: ${{ github.event.inputs.rekernel_enable }}
-          BBG: ${{ github.event.inputs.baseband_guard }}
-          Droidspaces: ${{ github.event.inputs.droidspaces_enable }}
-          IP_SET+IPv6NAT: ${{ github.event.inputs.ip_set_enable }}
-          TTL: ${{ github.event.inputs.ttl_enable }}
-          MemOpt: ${{ github.event.inputs.mem_opt_patches }}
-          EOF
-          zip -z "../$AK3_NAME" < ./ak3.log
-
-      - name: 📤 Upload AnyKernel3
+      - name: Upload Artifact
         uses: actions/upload-artifact@v4
         with:
           name: ${{ steps.create_zip.outputs.ak3name }}
-          path: ${{ github.workspace }}/kernel_workspace/AnyKernel3_*.zip
-
-        run: |
-          DATE=$(TZ='Asia/Jakarta' date +"%Y-%m-%d %H:%M:%S WIB")
-          COMMIT_HASH=$(echo "${{ github.sha }}" | cut -c1-8)
-          REPO_URL="https://github.com/${{ github.repository }}"
-          RUN_URL="$REPO_URL/actions/runs/${{ github.run_id }}"
-
-          CAPTION="✅ <b>Kernel Build Successful!</b>
-
-          📱 <b>Device:</b> <code>Xiaomi Redmi A1 (ice)</code>
-          🐧 <b>Kernel:</b> <code>${{ env.KVER }}</code>
-          ⚡ <b>KSU:</b> <code>ReSukiSU v${{ env.KSUVER }}</code>
-          📅 <b>Date:</b> $DATE
-          🔢 <b>Hash:</b> <a href=\"$REPO_URL/commit/${{ github.sha }}\">$COMMIT_HASH</a>
-          🔗 <b>Run:</b> <a href=\"$RUN_URL\">GitHub Actions</a>"
-
-          ZIP_PATH=$(ls ${{ github.workspace }}/kernel_workspace/AnyKernel3_*.zip | head -n 1)
-          curl -s -X POST "https://api.telegram.org/bot$TELEGRAM_TOKEN/sendDocument" \
-            -F chat_id="$TELEGRAM_CHAT_ID" \
-            -F document="@$ZIP_PATH" \
-            -F caption="$CAPTION" \
-            -F parse_mode="HTML"
-            
-        run: |
-          DATE=$(TZ='Asia/Jakarta' date +"%Y-%m-%d %H:%M:%S WIB")
-          REPO_URL="https://github.com/${{ github.repository }}"
-          CAPTION="❌ <b>Kernel Build Failed!</b>
-
-          📱 <b>Device:</b> <code>Xiaomi Redmi A1 (ice)</code>
-          🐧 <b>Kernel:</b> <code>${{ env.KVER }}</code>
-          ⚡ <b>KSU:</b> <code>ReSukiSU</code>
-          📅 <b>Date:</b> $DATE
-          🔢 <b>Hash:</b> <a href=\"$REPO_URL/commit/${{ github.sha }}\">$(echo "${{ github.sha }}" | cut -c1-8)</a>"
-
-          if [ -f /tmp/kbuild.log ]; then
-            curl -s -X POST "https://api.telegram.org/bot$TELEGRAM_TOKEN/sendDocument" \
-              -F chat_id="$TELEGRAM_CHAT_ID" \
-              -F document="@/tmp/kbuild.log" \
-              -F caption="$CAPTION" \
-              -F parse_mode="HTML"
-          else
-            curl -s -X POST "https://api.telegram.org/bot$TELEGRAM_TOKEN/sendMessage" \
-              -d chat_id="$TELEGRAM_CHAT_ID" \
-              -d text="$CAPTION" \
-              -d parse_mode="HTML"
-          fi
-
-  release:
-    needs: build
-    if: ${{ github.event.inputs.github_release == 'true' }}
-    runs-on: ubuntu-24.04
-    permissions:
-      contents: write
-      actions: read
-    steps:
-      - name: Download ZIP Artifact
-        uses: actions/download-artifact@v4
-        with:
-          name: ${{ needs.build.outputs.ak3name }}
-          path: ./release_zips
+          path: artifacts/
+          retention-days: 14
 
       - name: Create Release
+        if: ${{ inputs.github_release }}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          FULL_VERSION="${{ needs.build.outputs.kver }}-ReSukiSU-ice"
+          FULL_VERSION="${{ env.KVER }}-${{ env.KSU_VARIANT_USED }}-ice"
           TIME="$(TZ='Asia/Jakarta' date +'%y%m%d%H%M%S')"
-          TIME_FORM="$(TZ='Asia/Jakarta' date +'%Y-%m-%d %H:%M:%S WIB')"
-
-          cat << EOF > release_notes.md
-          ### 📱 Xiaomi Redmi A1 (ice) — ReSukiSU Kernel
-          - **Kernel Version:** ${FULL_VERSION}
-          - **Build Time:** ${TIME_FORM}
-          - **KSU Variant:** ReSukiSU v${{ needs.build.outputs.ksuver }}
-          - **SuSFS:** ${{ github.event.inputs.SUSFS }}
-          - **KPM:** ${{ github.event.inputs.KPM }}
-          - **ZRAM Compressor:** ${{ github.event.inputs.zram_comp }}
-          - **BBR:** ${{ github.event.inputs.bbr_enable }}
-          - **WireGuard:** ${{ github.event.inputs.wireguard }}
-          - **Droidspaces:** ${{ github.event.inputs.droidspaces_enable }}
-          EOF
-
           gh release create "ice-${FULL_VERSION}-${TIME}" \
             --repo "${{ github.repository }}" \
             --title "Xiaomi ice — ${FULL_VERSION}" \
-            --notes-file release_notes.md \
-            release_zips/AnyKernel3_*.zip
+            --notes "Kernel ${FULL_VERSION} (${{ env.KSU_VARIANT_USED }} #${{ env.KSUVER }})" \
+            artifacts/AnyKernel3_*.zip
+
+      - name: Tampilkan Penyebab Error
+        if: failure()
+        run: |
+          if [ -f build.log ]; then
+            echo "=== 50 BARIS ERROR TERAKHIR DARI build.log ==="
+            grep -nE 'fatal error:|error:|\*\*\* |undefined reference|No rule to make target' build.log | tail -n 50 || tail -n 50 build.log
+          fi
+          
