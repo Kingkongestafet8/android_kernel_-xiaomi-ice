@@ -12,8 +12,8 @@ on:
         required: true
         default: "main"
       defconfig:
-        description: "Nama defconfig"
-        required: true
+        description: "Nama defconfig (kosongkan atau biarkan untuk deteksi otomatis)"
+        required: false
         default: "ice_defconfig"
       ksu_ref:
         description: "Tag/branch KernelSU"
@@ -93,6 +93,40 @@ jobs:
       - name: Konfigurasi Kconfig & Guards
         working-directory: kernel
         run: |
+          CFG_DIR="arch/arm64/configs"
+          TARGET_CFG="${{ inputs.defconfig }}"
+
+          # 1. Cek jika path/nama input ada langsung di arch/arm64/configs
+          if [ -z "$TARGET_CFG" ] || [ ! -f "$CFG_DIR/$TARGET_CFG" ]; then
+            echo "Mencari defconfig otomatis di $CFG_DIR dan build.config*..."
+
+            # 2. Cari file dengan nama mengandung 'ice' di seluruh subfolder arch/arm64/configs
+            FOUND_CFG="$(cd "$CFG_DIR" && find . -type f -name '*defconfig*' | sed 's|^\./||' | sort | grep -Ei 'ice' | grep -vi 'debug' | head -n 1 || true)"
+
+            # 3. Jika tidak ada, baca variabel DEFCONFIG= dari build.config* di root kernel
+            if [ -z "$FOUND_CFG" ]; then
+              BC_CFG="$(grep -hE '^[[:space:]]*DEFCONFIG=' build.config* 2>/dev/null | head -n 1 | cut -d= -f2- | tr -d "\"' " || true)"
+              if [ -n "$BC_CFG" ] && [ -f "$CFG_DIR/$BC_CFG" ]; then
+                FOUND_CFG="$BC_CFG"
+              fi
+            fi
+
+            # 4. Jika masih kosong, cari defconfig base MT6761 (k61v1 / mgk_64)
+            if [ -z "$FOUND_CFG" ]; then
+              FOUND_CFG="$(cd "$CFG_DIR" && find . -type f -name '*defconfig*' | sed 's|^\./||' | sort | grep -Ei 'k61v1|mgk_64' | grep -vi 'debug' | head -n 1 || true)"
+            fi
+
+            TARGET_CFG="$FOUND_CFG"
+          fi
+
+          if [ -z "$TARGET_CFG" ] || [ ! -f "$CFG_DIR/$TARGET_CFG" ]; then
+            echo "::error::Defconfig tidak ditemukan! Berikut semua file di $CFG_DIR:"
+            find "$CFG_DIR" -type f | sed "s|^$CFG_DIR/||" | sort
+            exit 1
+          fi
+
+          echo "=== DEFCONFIG TERPILIH: $TARGET_CFG ==="
+
           MAKE_FLAGS=(
             O=out
             ARCH=arm64
@@ -109,7 +143,7 @@ jobs:
             CROSS_COMPILE_COMPAT=arm-linux-gnueabi-
           )
 
-          make "${MAKE_FLAGS[@]}" "${{ inputs.defconfig }}"
+          make "${MAKE_FLAGS[@]}" "$TARGET_CFG"
 
           ./scripts/config --file out/.config \
             -e KSU \
