@@ -134,6 +134,7 @@ jobs:
               "CONFIG_HIGH_RES_TIMERS",
               "CONFIG_MTK_UNIFY_POWER",
               "CONFIG_ENERGY_MODEL",
+              "CONFIG_MTK_EAS",
           }
 
           upower_dir = "drivers/misc/mediatek/base/power/include/upower_v2"
@@ -177,6 +178,7 @@ jobs:
               "struct upower_tbl {",
               "nohz_flags",
               "NOHZ_BALANCE_KICK",
+              "cpu_util_freq",
           )
 
           for root_dir in ("kernel", "include", "drivers"):
@@ -216,105 +218,4 @@ jobs:
                           cur_cfg = None
                           for raw in f:
                               s = raw.strip()
-                              m_cfg = re.match(r"^(?:menu)?config\s+([A-Z0-9_]+)", s)
-                              if m_cfg:
-                                  cur_cfg = "CONFIG_" + m_cfg.group(1)
-                                  deps_map.setdefault(cur_cfg, set())
-                              elif cur_cfg and s.startswith("depends on "):
-                                  expr = s[len("depends on "):].split("||")[0]
-                                  for sym in re.findall(r"\b([A-Z0-9_]+)\b", expr):
-                                      if sym not in ("AND", "OR", "IF", "Y", "N", "M"):
-                                          deps_map[cur_cfg].add("CONFIG_" + sym)
-                  except Exception:
-                      continue
-
-          to_enable = set(guards)
-          for _ in range(5):
-              added = set()
-              for cfg in list(to_enable):
-                  for dep in deps_map.get(cfg, set()):
-                      if dep not in to_enable and not dep.startswith("CONFIG_MACH_MT"):
-                          added.add(dep)
-              to_enable |= added
-
-          for other_cfg in sorted(all_upower_cfgs):
-              if other_cfg != chosen_upower_cfg and other_cfg != "CONFIG_MACH_MT6761":
-                  to_enable.discard(other_cfg)
-                  subprocess.run(["./scripts/config", "--file", "out/.config", "--disable", other_cfg], check=False)
-
-          for cfg in sorted(to_enable):
-              subprocess.run(["./scripts/config", "--file", "out/.config", "--enable", cfg], check=False)
-
-          subprocess.run(["./scripts/config", "--file", "out/.config", "--set-str", "CONFIG_MTK_PLATFORM", "mt6761"], check=False)
-          EOF
-
-          make O=out ARCH=arm64 olddefconfig
-          echo "=== STATUS KCONFIG SETELAH olddefconfig ==="
-          grep -E "CONFIG_(ARCH_MEDIATEK|MACH_MT[0-9]+|MTK_PLATFORM|NO_HZ_COMMON|MTK_UNIFY_POWER|KSU)=" out/.config || true
-
-      - name: Compile Kernel
-        run: |
-          set -o pipefail
-          export ARCH=arm64
-          export SUBARCH=arm64
-          export KBUILD_BUILD_USER="malnarchy"
-          export KBUILD_BUILD_HOST="github-actions"
-          export PATH="$GITHUB_WORKSPACE/clang/bin:$PATH"
-
-          if ! make -j$(nproc --all) O=out \
-            ARCH=arm64 \
-            CC=clang \
-            LD=ld.lld \
-            AR=llvm-ar \
-            NM=llvm-nm \
-            OBJCOPY=llvm-objcopy \
-            OBJDUMP=llvm-objdump \
-            STRIP=llvm-strip \
-            LLVM=1 \
-            LLVM_IAS=1 \
-            KCFLAGS="-Wno-error" \
-            CLANG_TRIPLE=aarch64-linux-gnu- \
-            CROSS_COMPILE=aarch64-linux-gnu- \
-            CROSS_COMPILE_ARM32=arm-linux-gnueabi- 2>&1 | tee build.log; then
-            echo "=== RINGKASAN BARIS ERROR ==="
-            grep -n -C 3 "error:" build.log | tail -n 35
-            exit 1
-          fi
-
-          BOOT_IMG="out/arch/arm64/boot/${{ github.event.inputs.boot_image }}"
-          if [ ! -f "$BOOT_IMG" ]; then
-            echo "ERROR: File $BOOT_IMG tidak ditemukan! Daftar file di out/arch/arm64/boot/:"
-            ls -la out/arch/arm64/boot/
-            exit 1
-          fi
-
-      - name: Packaging ke AnyKernel3 Zip
-        id: pack
-        run: |
-          git clone --depth=1 "${{ github.event.inputs.anykernel_repo }}" AnyKernel3
-          rm -rf AnyKernel3/.git
-
-          if [ "${{ github.event.inputs.anykernel_repo }}" = "https://github.com/osm0sis/AnyKernel3" ]; then
-            sed -i 's/do.devicecheck=1/do.devicecheck=0/g' AnyKernel3/anykernel.sh
-            sed -i 's|block=/dev/block/platform/omap/omap_hsmmc.0/by-name/boot;|block=auto;|g' AnyKernel3/anykernel.sh
-            sed -i 's/is_slot_device=0;/is_slot_device=auto;/g' AnyKernel3/anykernel.sh
-          fi
-
-          cp "out/arch/arm64/boot/${{ github.event.inputs.boot_image }}" AnyKernel3/
-          [ -f "out/arch/arm64/boot/dtbo.img" ] && cp "out/arch/arm64/boot/dtbo.img" AnyKernel3/
-
-          BUILD_DATE=$(TZ=Asia/Jakarta date +"%Y%m%d-%H%M")
-          ZIP_NAME="KernelSU-ice-${BUILD_DATE}.zip"
-
-          cd AnyKernel3
-          zip -r9 "../$ZIP_NAME" . -x "*.git*" "README.md" "*placeholder"
-          cd ..
-
-          echo "zip_name=$ZIP_NAME" >> "$GITHUB_OUTPUT"
-
-      - name: Upload Hasil Flashable Zip
-        uses: actions/upload-artifact@v4
-        with:
-          name: ${{ steps.pack.outputs.zip_name }}
-          path: ${{ steps.pack.outputs.zip_name }}
-          retention-days: 14
+                              
