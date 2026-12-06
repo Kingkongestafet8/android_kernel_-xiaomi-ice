@@ -1,0 +1,308 @@
+# Simpan sebagai: .github/workflows/build-kernelsu.yml
+# Jalankan dari tab Actions -> "Build Kernel + KernelSU (Xiaomi ice)" -> Run workflow
+#
+# Catatan penting:
+# - Source ini kernel 4.19.191 (non-GKI). KernelSU resmi berhenti mendukung non-GKI
+#   setelah v0.9.5, jadi default-nya v0.9.5 (Manager yang dipakai juga harus v0.9.5).
+# - Metode hook: kprobe (CONFIG_KPROBES). Kalau setelah flash bootloop, kemungkinan
+#   kprobe di kernel ini bermasalah dan perlu hook manual.
+
+name: Build Kernel + KernelSU (Xiaomi ice)
+
+on:
+  workflow_dispatch:
+    inputs:
+      kernel_repo:
+        description: "URL repo source kernel (titik di akhir nama repo memang bagian dari namanya)"
+        required: true
+        default: "https://github.com/malnarchy/android_kernel_-xiaomi-ice-s-..git"
+      kernel_branch:
+        description: "Branch source kernel"
+        required: true
+        default: "main"
+      defconfig:
+        description: "Nama defconfig di arch/arm64/configs (kosong = cari otomatis yang mengandung 'ice')"
+        required: false
+        default: "ice_defconfig"
+      ksu_repo:
+        description: "Repo KernelSU"
+        required: true
+        default: "https://github.com/tiann/KernelSU"
+      ksu_ref:
+        description: "Tag/branch/commit KernelSU (v0.9.5 = rilis resmi terakhir yang mendukung non-GKI)"
+        required: true
+        default: "v0.9.5"
+      extra_configs:
+        description: "Opsi CONFIG tambahan yang di-enable, pisahkan dengan spasi, tanpa awalan CONFIG_ (opsional)"
+        required: false
+        default: ""
+      clang_url:
+        description: "URL tarball Clang kustom (kosong = AOSP clang-r383902, sesuai build.config.mtk.aarch64)"
+        required: false
+        default: ""
+      make_zip:
+        description: "Buat zip flashable (AnyKernel3)"
+        type: boolean
+        default: true
+      create_release:
+        description: "Upload hasil ke GitHub Releases di repo ini"
+        type: boolean
+        default: false
+
+jobs:
+  build:
+    name: Build kernel
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    permissions:
+      contents: write # hanya dipakai kalau create_release dicentang
+    defaults:
+      run:
+        shell: bash
+    env:
+      # --- input ---
+      KERNEL_REPO: ${{ inputs.kernel_repo }}
+      KERNEL_BRANCH: ${{ inputs.kernel_branch }}
+      DEFCONFIG_INPUT: ${{ inputs.defconfig }}
+      KSU_REPO: ${{ inputs.ksu_repo }}
+      KSU_REF: ${{ inputs.ksu_ref }}
+      EXTRA_CONFIGS: ${{ inputs.extra_configs }}
+      CLANG_URL: ${{ inputs.clang_url }}
+      # --- setelan build (mengikuti build.config.mtk.aarch64 di source kernel) ---
+      ARCH: arm64
+      LLVM: "1"
+      LLVM_IAS: "1"
+      CROSS_COMPILE: aarch64-linux-gnu-
+      CROSS_COMPILE_COMPAT: arm-linux-gnueabi-
+      KBUILD_BUILD_USER: github-actions
+      KBUILD_BUILD_HOST: github
+      # argumen make yang dipakai di semua langkah (tool host pakai gcc bawaan runner)
+      KMAKE_ARGS: O=out HOSTCC=gcc HOSTCXX=g++
+
+    steps:
+      - name: Bebaskan ruang disk
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL || true
+          df -h /
+
+      - name: Pasang dependensi
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            bc bison build-essential ca-certificates cpio curl flex git \
+            libelf-dev libncurses-dev libssl-dev lz4 python3 python-is-python3 \
+            u-boot-tools unzip xz-utils zip zstd \
+            gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi
+
+      - name: Clone source kernel
+        run: |
+          git clone --depth=1 --single-branch --branch "$KERNEL_BRANCH" "$KERNEL_REPO" kernel
+          git -C kernel log -1 --format='Source kernel: %h %s'
+
+      - name: Siapkan toolchain Clang
+        run: |
+          mkdir -p "$HOME/clang"
+          # Default: AOSP clang-r383902 (versi yang dipakai build.config.mtk.aarch64), di-pin ke satu commit
+          URL="${CLANG_URL:-https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/fcce3268397ce68ee36f9c52f3a55630897328b3/clang-r383902.tar.gz}"
+          echo "Download: $URL"
+          curl -fL --retry 5 --retry-delay 15 --retry-all-errors "$URL" -o /tmp/clang.tgz
+          tar -xf /tmp/clang.tgz -C "$HOME/clang"
+          rm -f /tmp/clang.tgz
+
+          CLANG_BIN="$(dirname "$(find "$HOME/clang" \( -type f -o -type l \) -path '*/bin/clang' -print -quit)")"
+          if [ ! -x "$CLANG_BIN/clang" ]; then
+            echo "::error::bin/clang tidak ditemukan di dalam tarball Clang"
+            exit 1
+          fi
+          echo "$CLANG_BIN" >> "$GITHUB_PATH"
+          "$CLANG_BIN/clang" --version | sed -n 1p
+
+      - name: Integrasikan KernelSU ke source kernel
+        working-directory: kernel
+        run: |
+          git config --global user.name "github-actions"
+          git config --global user.email "github-actions@users.noreply.github.com"
+
+          if [ -e drivers/kernelsu ] && [ ! -L drivers/kernelsu ]; then
+            echo "::warning::drivers/kernelsu sudah ada di source, langkah integrasi dilewati"
+          else
+            # Clone penuh (JANGAN pakai --depth): nomor versi KernelSU dihitung dari jumlah commit
+            git clone "$KSU_REPO" KernelSU
+            git -C KernelSU checkout "$KSU_REF"
+            echo "KernelSU: $(git -C KernelSU describe --tags --always), jumlah commit: $(git -C KernelSU rev-list --count HEAD)"
+
+            # Sama seperti kernel/setup.sh milik KernelSU
+            ln -sfn ../KernelSU/kernel drivers/kernelsu
+            grep -q 'kernelsu' drivers/Makefile || printf '\nobj-$(CONFIG_KSU) += kernelsu/\n' >> drivers/Makefile
+            grep -q 'drivers/kernelsu/Kconfig' drivers/Kconfig || sed -i '/^endmenu/i source "drivers/kernelsu/Kconfig"' drivers/Kconfig
+          fi
+
+          # Cegah suffix -dirty / hash git pada versi kernel
+          : > .scmversion
+
+      - name: Konfigurasi kernel (defconfig + KernelSU + kprobe)
+        working-directory: kernel
+        run: |
+          # --- pilih defconfig ---
+          CFG_DIR=arch/arm64/configs
+          DEFCONFIG="$DEFCONFIG_INPUT"
+          if [ -z "$DEFCONFIG" ] || [ ! -f "$CFG_DIR/$DEFCONFIG" ]; then
+            if [ -n "$DEFCONFIG" ]; then
+              echo "::warning::$DEFCONFIG tidak ada di $CFG_DIR, mencoba deteksi otomatis"
+            fi
+            DEFCONFIG="$(cd "$CFG_DIR" && find . -type f -name '*defconfig' | sed 's|^\./||' | sort \
+              | grep -Ei '(^|[/_-])ice([_-]|$)' | grep -vi debug | sed -n 1p || true)"
+          fi
+          if [ -z "$DEFCONFIG" ]; then
+            echo "::error::Defconfig tidak ditemukan. Isi input 'defconfig'. Yang tersedia:"
+            ls "$CFG_DIR"
+            exit 1
+          fi
+          echo "Defconfig dipakai: $DEFCONFIG"
+          echo "DEFCONFIG=$DEFCONFIG" >> "$GITHUB_ENV"
+
+          make $KMAKE_ARGS "$DEFCONFIG"
+
+          # --- aktifkan KernelSU + dependensinya ---
+          ./scripts/config --file out/.config \
+            -e KSU -e OVERLAY_FS -e MODULES \
+            -e KPROBES -e KPROBE_EVENTS
+          for s in $EXTRA_CONFIGS; do
+            ./scripts/config --file out/.config -e "${s#CONFIG_}"
+          done
+          make $KMAKE_ARGS olddefconfig
+
+          # --- verifikasi: kalau salah satu mati, hentikan lebih awal dengan pesan jelas ---
+          for s in KSU KPROBES KPROBE_EVENTS OVERLAY_FS; do
+            if ! grep -q "^CONFIG_${s}=y" out/.config; then
+              echo "::error::CONFIG_${s} tidak aktif setelah olddefconfig (dependensi belum terpenuhi, atau Kconfig KernelSU belum terpasang)"
+              exit 1
+            fi
+          done
+          grep -E '^CONFIG_(KSU|KPROBES|KPROBE_EVENTS|OVERLAY_FS|MODULES)=' out/.config
+
+          KVER="$(awk '/^VERSION *=/{v=$3} /^PATCHLEVEL *=/{p=$3} /^SUBLEVEL *=/{s=$3} END{print v"."p"."s}' Makefile)"
+          echo "KVER=$KVER" >> "$GITHUB_ENV"
+
+      - name: Build kernel
+        working-directory: kernel
+        run: |
+          make $KMAKE_ARGS -j"$(nproc)" 2>&1 | tee "$GITHUB_WORKSPACE/build.log"
+          # DTB dibuild terpisah (best effort); gagal di sini tidak menggagalkan job
+          make $KMAKE_ARGS dtbs 2>&1 | tee -a "$GITHUB_WORKSPACE/build.log" || true
+
+      - name: Kumpulkan hasil build
+        run: |
+          BOOT=kernel/out/arch/arm64/boot
+          mkdir -p artifacts/dtb
+          found=0
+          for f in Image Image.gz Image.gz-dtb; do
+            if [ -f "$BOOT/$f" ]; then
+              cp "$BOOT/$f" artifacts/
+              found=1
+            fi
+          done
+          if [ "$found" = 0 ]; then
+            echo "::error::Tidak ada file Image di $BOOT, build gagal"
+            ls -la "$BOOT" || true
+            exit 1
+          fi
+          find "$BOOT/dts" -type f \( -name '*.dtb' -o -name '*.dtbo' \) -exec cp {} artifacts/dtb/ \; 2>/dev/null || true
+          cp kernel/out/.config artifacts/kernel.config
+          cp build.log artifacts/build.log
+
+          {
+            echo "### Build selesai"
+            echo "- Kernel: \`$KVER\`"
+            echo "- KernelSU: \`$KSU_REF\`"
+            echo "- Defconfig: \`$DEFCONFIG\`"
+            echo "- Compiler: \`$(clang --version | sed -n 1p)\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+          ls -lh artifacts
+
+      - name: Buat zip flashable (AnyKernel3)
+        if: ${{ inputs.make_zip }}
+        continue-on-error: true
+        run: |
+          git clone --depth=1 https://github.com/osm0sis/AnyKernel3.git ak3
+          cd ak3
+          rm -rf .git .github
+
+          # Skrip minimal: hanya mengganti kernel, ramdisk tidak diubah
+          cat > anykernel.sh <<'EOF'
+          ### AnyKernel3 - skrip minimal
+          properties() { '
+          kernel.string=__KSTR__
+          do.devicecheck=0
+          do.modules=0
+          do.systemless=0
+          do.cleanup=1
+          do.cleanuponabort=0
+          device.name1=ice
+          supported.versions=
+          supported.patchlevels=
+          supported.vendorpatchlevels=
+          '; } # end properties
+
+          boot_attributes() {
+          set_perm_recursive 0 0 755 644 $RAMDISK/*;
+          set_perm_recursive 0 0 750 750 $RAMDISK/init* $RAMDISK/sbin;
+          } # end attributes
+
+          BLOCK=boot;
+          IS_SLOT_DEVICE=auto;
+          RAMDISK_COMPRESSION=auto;
+          PATCH_VBMETA_FLAG=auto;
+
+          . tools/ak3-core.sh;
+
+          dump_boot;
+          write_boot;
+          EOF
+          sed -i "s|__KSTR__|KernelSU ice ${KVER} (${KSU_REF})|" anykernel.sh
+
+          BOOT=../kernel/out/arch/arm64/boot
+          for f in Image.gz-dtb Image.gz Image; do
+            if [ -f "$BOOT/$f" ]; then
+              cp "$BOOT/$f" .
+              echo "Kernel yang masuk zip: $f"
+              break
+            fi
+          done
+
+          ZIP="../artifacts/KernelSU-ice-${KVER}-$(date -u +%Y%m%d-%H%M).zip"
+          zip -r9 "$ZIP" . -x '*.git*' README.md '*placeholder'
+          ls -lh "$ZIP"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: kernelsu-ice-${{ env.KVER }}
+          path: artifacts/
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload ke GitHub Releases
+        if: ${{ inputs.create_release }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          shopt -s nullglob
+          FILES=(artifacts/*.zip artifacts/Image*)
+          if [ "${#FILES[@]}" -eq 0 ]; then
+            echo "::error::Tidak ada file untuk dirilis"
+            exit 1
+          fi
+          TAG="ksu-ice-${KVER}-$(date -u +%Y%m%d-%H%M)"
+          gh release create "$TAG" "${FILES[@]}" \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "KernelSU ice ${KVER}" \
+            --notes "Kernel ${KVER} + KernelSU ${KSU_REF}. Sumber: ${KERNEL_REPO} (${KERNEL_BRANCH}), defconfig ${DEFCONFIG}."
+
+      - name: Ringkasan error
+        if: failure()
+        run: |
+          if [ -f build.log ]; then
+            echo "=== 40 baris error terakhir dari build.log ==="
+            grep -nE 'error:|\*\*\* |undefined reference|No rule to make target' build.log | tail -n 40 || true
+          fi
