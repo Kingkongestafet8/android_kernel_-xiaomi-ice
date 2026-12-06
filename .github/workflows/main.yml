@@ -57,15 +57,23 @@ jobs:
       - name: Unduh Toolchain ZyCromerZ Clang
         run: |
           mkdir -p "$GITHUB_WORKSPACE/clang"
-          CLANG_URL=$(curl -s https://api.github.com/repos/ZyCromerZ/Clang/releases/latest \
-            | grep "browser_download_url" \
-            | grep ".tar.gz" \
-            | cut -d '"' -f 4 \
-            | head -n 1)
+          CLANG_URL=$(curl -sL -H "Authorization: Bearer ${{ secrets.GITHUB_TOKEN }}" \
+            "https://api.github.com/repos/ZyCromerZ/Clang/releases?per_page=5" \
+            | grep -oE 'https://[^"]+\.tar\.(gz|xz)' \
+            | head -n 1 || true)
+          if [ -z "$CLANG_URL" ]; then
+            CLANG_URL="https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/main/clang-r487747c.tar.gz"
+          fi
           echo "Mengunduh Clang dari: $CLANG_URL"
-          wget -q "$CLANG_URL" -O clang.tar.gz
-          tar -xzf clang.tar.gz -C "$GITHUB_WORKSPACE/clang"
-          rm -f clang.tar.gz
+          wget -q "$CLANG_URL" -O clang_archive
+          tar -xf clang_archive -C "$GITHUB_WORKSPACE/clang"
+          rm -f clang_archive
+          if [ ! -f "$GITHUB_WORKSPACE/clang/bin/clang" ]; then
+            CLANG_BIN_DIR=$(find "$GITHUB_WORKSPACE/clang" -type f -name "clang" -exec dirname {} \; | head -n 1)
+            if [ -n "$CLANG_BIN_DIR" ] && [ "$CLANG_BIN_DIR" != "$GITHUB_WORKSPACE/clang/bin" ]; then
+              mv "$(dirname "$CLANG_BIN_DIR")"/* "$GITHUB_WORKSPACE/clang/"
+            fi
+          fi
 
       - name: Integrasi KernelSU
         run: |
