@@ -94,6 +94,9 @@ jobs:
         run: |
           export ARCH=arm64
           export SUBARCH=arm64
+          echo "=== DAFTAR DEFCONFIG TERSEDIA ==="
+          find arch/arm64/configs -maxdepth 3 -type f | sort
+
           make O=out ARCH=arm64 "${{ github.event.inputs.defconfig }}"
 
           python3 - << 'EOF'
@@ -111,12 +114,15 @@ jobs:
 
           upower_dir = "drivers/misc/mediatek/base/power/include/upower_v2"
           upower_hdr = os.path.join(upower_dir, "mtk_unified_power.h")
+          all_upower_cfgs = set()
+          chosen_upower_cfg = None
+
           if os.path.isfile(upower_hdr):
               avail = set(os.listdir(upower_dir))
-              print("=== HEADER DI upower_v2 ===", sorted(avail))
               with open(upower_hdr, "r", errors="ignore") as f:
                   h_lines = f.readlines()
               last_cfg = None
+              matches = []
               for line in h_lines:
                   if re.match(r"^\s*#\s*(?:else|endif)\b", line):
                       last_cfg = None
@@ -124,9 +130,22 @@ jobs:
                   if m_if:
                       last_cfg = m_if.group(1)
                   m_inc = re.search(r'#include\s+"(mtk_unified_power_[^"]+\.h)"', line)
-                  if m_inc and last_cfg and m_inc.group(1) in avail:
-                      print(f"Menggunakan header: {m_inc.group(1)} -> {last_cfg}")
-                      guards.add(last_cfg)
+                  if m_inc and last_cfg:
+                      all_upower_cfgs.add(last_cfg)
+                      if m_inc.group(1) in avail:
+                          matches.append((m_inc.group(1), last_cfg))
+
+              for pref in ("mt6761", "mt6765"):
+                  for inc_file, cfg in matches:
+                      if pref in inc_file:
+                          chosen_upower_cfg = cfg
+                          print(f"Memilih header tunggal upower_v2: {inc_file} -> {cfg}")
+                          break
+                  if chosen_upower_cfg:
+                      break
+              if not chosen_upower_cfg and matches:
+                  chosen_upower_cfg = matches[0][1]
+                  print(f"Memilih header fallback upower_v2: {matches[0][0]} -> {chosen_upower_cfg}")
 
           targets = (
               "perf_order_domains",
@@ -154,10 +173,13 @@ jobs:
                               start = max(0, idx - 40)
                               block = "".join(lines[start:idx+1])
                               for m in re.findall(r"CONFIG_[A-Z0-9_]+", block):
-                                  guards.add(m)
+                                  if not m.startswith("CONFIG_MACH_MT"):
+                                      guards.add(m)
+
+          if chosen_upower_cfg:
+              guards.add(chosen_upower_cfg)
 
           deps_map = {}
-          choice_groups = []
           for dirpath, _, filenames in os.walk("."):
               if "/.git" in dirpath or "/out" in dirpath:
                   continue
@@ -168,26 +190,12 @@ jobs:
                   try:
                       with open(path, "r", errors="ignore") as f:
                           cur_cfg = None
-                          in_choice = False
-                          cur_choice = []
                           for raw in f:
                               s = raw.strip()
-                              if re.match(r"^choice\b", s):
-                                  in_choice = True
-                                  cur_choice = []
-                                  continue
-                              if re.match(r"^endchoice\b", s):
-                                  if cur_choice:
-                                      choice_groups.append(set(cur_choice))
-                                  in_choice = False
-                                  cur_choice = []
-                                  continue
                               m_cfg = re.match(r"^(?:menu)?config\s+([A-Z0-9_]+)", s)
                               if m_cfg:
                                   cur_cfg = "CONFIG_" + m_cfg.group(1)
                                   deps_map.setdefault(cur_cfg, set())
-                                  if in_choice:
-                                      cur_choice.append(cur_cfg)
                               elif cur_cfg and s.startswith("depends on "):
                                   expr = s[len("depends on "):].split("||")[0]
                                   for sym in re.findall(r"\b([A-Z0-9_]+)\b", expr):
@@ -201,18 +209,14 @@ jobs:
               added = set()
               for cfg in list(to_enable):
                   for dep in deps_map.get(cfg, set()):
-                      if dep not in to_enable:
+                      if dep not in to_enable and not dep.startswith("CONFIG_MACH_MT"):
                           added.add(dep)
               to_enable |= added
 
-          for grp in choice_groups:
-              chosen = grp & to_enable
-              if chosen:
-                  keep = "CONFIG_MACH_MT6761" if "CONFIG_MACH_MT6761" in chosen else sorted(chosen)[0]
-                  for other in grp:
-                      if other != keep:
-                          to_enable.discard(other)
-                          subprocess.run(["./scripts/config", "--file", "out/.config", "--disable", other], check=False)
+          for other_cfg in sorted(all_upower_cfgs):
+              if other_cfg != chosen_upower_cfg and other_cfg != "CONFIG_MACH_MT6761":
+                  to_enable.discard(other_cfg)
+                  subprocess.run(["./scripts/config", "--file", "out/.config", "--disable", other_cfg], check=False)
 
           for cfg in sorted(to_enable):
               subprocess.run(["./scripts/config", "--file", "out/.config", "--enable", cfg], check=False)
@@ -255,5 +259,39 @@ jobs:
 
           BOOT_IMG="out/arch/arm64/boot/${{ github.event.inputs.boot_image }}"
           if [ ! -f "$BOOT_IMG" ]; then
-            echo "ERROR: File $BOOT_IMG tidak ditemukan! Daftar file di out/arch/arm64
-            
+            echo "ERROR: File $BOOT_IMG tidak ditemukan! Daftar file di out/arch/arm64/boot/:"
+            ls -la out/arch/arm64/boot/
+            exit 1
+          fi
+
+      - name: Packaging ke AnyKernel3 Zip
+        id: pack
+        run: |
+          git clone --depth=1 "${{ github.event.inputs.anykernel_repo }}" AnyKernel3
+          rm -rf AnyKernel3/.git
+
+          if [ "${{ github.event.inputs.anykernel_repo }}" = "https://github.com/osm0sis/AnyKernel3" ]; then
+            sed -i 's/do.devicecheck=1/do.devicecheck=0/g' AnyKernel3/anykernel.sh
+            sed -i 's|block=/dev/block/platform/omap/omap_hsmmc.0/by-name/boot;|block=auto;|g' AnyKernel3/anykernel.sh
+            sed -i 's/is_slot_device=0;/is_slot_device=auto;/g' AnyKernel3/anykernel.sh
+          fi
+
+          cp "out/arch/arm64/boot/${{ github.event.inputs.boot_image }}" AnyKernel3/
+          [ -f "out/arch/arm64/boot/dtbo.img" ] && cp "out/arch/arm64/boot/dtbo.img" AnyKernel3/
+
+          BUILD_DATE=$(TZ=Asia/Jakarta date +"%Y%m%d-%H%M")
+          ZIP_NAME="KernelSU-ice-${BUILD_DATE}.zip"
+
+          cd AnyKernel3
+          zip -r9 "../$ZIP_NAME" . -x "*.git*" "README.md" "*placeholder"
+          cd ..
+
+          echo "zip_name=$ZIP_NAME" >> "$GITHUB_OUTPUT"
+
+      - name: Upload Hasil Flashable Zip
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.pack.outputs.zip_name }}
+          path: ${{ steps.pack.outputs.zip_name }}
+          retention-days: 14
+          
