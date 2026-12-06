@@ -1,192 +1,185 @@
-name: Build KernelSU Xiaomi ice (4.19)
-
-concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}-ice-4.19
-  cancel-in-progress: true
-
-env:
-  TZ: Asia/Jakarta
-  DEVICE_CODENAME: 'ice'
-  CCACHE_KEY: ccache-ice-4.19
+name: Build KernelSU Next (Xiaomi ice 4.19)
 
 on:
   workflow_dispatch:
     inputs:
       kernel_repo:
-        description: 'URL repository source kernel 4.19 (Xiaomi ice)'
+        description: "URL repo source kernel (Xiaomi ice 4.19)"
         required: true
         type: string
-        default: 'https://github.com/malnarchy/android_kernel_-xiaomi-ice-s-..git'
+        default: "https://github.com/malnarchy/android_kernel_-xiaomi-ice-s-..git"
       kernel_branch:
-        description: 'Branch source kernel'
+        description: "Branch source kernel"
         required: true
         type: string
-        default: 'main'
+        default: "main"
       defconfig:
-        description: 'Nama defconfig (kosongkan untuk deteksi otomatis)'
+        description: "Nama defconfig (kosongkan = deteksi otomatis)"
         required: false
         type: string
-        default: ''
+        default: ""
       ksu_variant:
-        description: 'Varian KernelSU (KernelSU-Next paling stabil untuk 4.19 non-GKI)'
+        description: "Varian KernelSU"
         required: true
         type: choice
-        default: 'ReSukiSU'
+        default: "KernelSU-Next"
         options:
-          - 'ReSukiSU'
-          - 'KernelSU-Next'
-          - 'KernelSU-v0.9.5'
+          - "KernelSU-Next"
+          - "KernelSU-v0.9.5"
       ksu_branch:
-        description: 'Branch/tag KSU (kosongkan = otomatis sesuai varian)'
+        description: "Branch/tag KernelSU (kosongkan = default sesuai varian)"
         required: false
         type: string
-        default: ''
+        default: ""
       zram_comp:
-        description: 'ZRAM default compressor'
+        description: "Kompresor default ZRAM"
         required: true
         type: choice
-        default: 'lz4'
+        default: "lz4"
         options:
-          - 'lz4'
-          - 'zstd'
-          - 'lzo-rle'
+          - "lz4"
+          - "zstd"
+          - "lzo-rle"
       bbr_enable:
-        description: 'Enable TCP BBR (false=off, true=add, default=set default)'
+        description: "TCP BBR (false=mati, true=aktif, default=jadikan default)"
         required: true
         type: choice
-        default: 'true'
+        default: "true"
         options:
-          - 'false'
-          - 'true'
-          - 'default'
-      droidspaces_enable:
-        description: 'Enable Droidspaces (SYSVIPC + PID_NS + POSIX_MQUEUE)'
+          - "false"
+          - "true"
+          - "default"
+      wireguard:
+        description: "Aktifkan WireGuard kernel-level"
         required: true
         type: boolean
         default: true
-      wakelock_blocker:
-        description: 'Enable Wakelock PM GC'
+      droidspaces:
+        description: "Aktifkan SYSVIPC + PID_NS + POSIX_MQUEUE (proot/chroot)"
         required: true
         type: boolean
         default: true
-      github_release:
-        description: 'Create GitHub Release'
+      create_release:
+        description: "Upload otomatis ke GitHub Releases"
         required: true
         type: boolean
         default: false
 
 jobs:
   build:
+    name: Build Kernel (ice 4.19)
     runs-on: ubuntu-24.04
     timeout-minutes: 150
-    outputs:
-      ksuver: ${{ steps.ksu_version.outputs.ksuver }}
-      kver: ${{ steps.kver_detect.outputs.kver }}
-      ak3name: ${{ steps.create_zip.outputs.ak3name }}
     permissions:
-      actions: write
       contents: write
+    defaults:
+      run:
+        shell: bash
+
+    env:
+      TZ: Asia/Jakarta
+      ARCH: arm64
+      SUBARCH: arm64
+      LLVM: "1"
+      LLVM_IAS: "1"
+      CLANG_TRIPLE: aarch64-linux-gnu-
+      CROSS_COMPILE: aarch64-linux-gnu-
+      CROSS_COMPILE_COMPAT: arm-linux-gnueabi-
+      KBUILD_BUILD_USER: builder
+      KBUILD_BUILD_HOST: github-actions
 
     steps:
-      - name: Cache Clang (AOSP r383902)
-        id: clang-cache
-        uses: actions/cache@v4
-        with:
-          path: kernel_workspace/clang
-          key: aosp-clang-r383902-4.19
-
-      - name: Install Dependencies & Clone Source
+      - name: Bersihkan Disk & Pasang Dependensi
         run: |
+          set -euo pipefail
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL || true
-          mkdir -p kernel_workspace/clang
-          cd kernel_workspace
-
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends -o Dpkg::Use-Pty=0 \
+          sudo apt-get install -y --no-install-recommends \
             bc bison build-essential ccache ca-certificates cpio curl flex git \
             libelf-dev libncurses-dev libssl-dev lz4 python3 python-is-python3 \
-            u-boot-tools unzip xz-utils zip zstd dos2unix wget \
+            u-boot-tools unzip xz-utils zip zstd \
             gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi
           sudo ln -sf /usr/lib/x86_64-linux-gnu/libtinfo.so.6 /usr/lib/x86_64-linux-gnu/libtinfo.so.5
           sudo ln -sf /usr/lib/x86_64-linux-gnu/libncurses.so.6 /usr/lib/x86_64-linux-gnu/libncurses.so.5
+          df -h /
 
-          git clone --depth=1 --single-branch -b "${{ inputs.kernel_branch }}" \
-            "${{ inputs.kernel_repo }}" common
-
-          # Fix duplicate symbol yylloc pada GCC host Ubuntu 24.04
-          sed -i 's/^YYLTYPE yylloc;/extern YYLTYPE yylloc;/g' \
-            common/scripts/dtc/dtc-lexer.l \
-            common/scripts/dtc/dtc-lexer.lex.c 2>/dev/null || true
-          : > common/.scmversion
-
-          if [ "${{ steps.clang-cache.outputs.cache-hit }}" != "true" ]; then
-            curl -fL --retry 5 --retry-delay 10 \
-              "https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/fcce3268397ce68ee36f9c52f3a55630897328b3/clang-r383902.tar.gz" \
-              -o /tmp/aosp-clang.tar.gz
-            tar -C clang -xf /tmp/aosp-clang.tar.gz
-            rm -f /tmp/aosp-clang.tar.gz
-          fi
-          df -h
-
-      - name: Configure CCache
-        run: |
-          echo "CCACHE_DIR=$HOME/.ccache_ice_4.19" >> $GITHUB_ENV
-          mkdir -p "$HOME/.ccache_ice_4.19"
-
-      - name: Restore CCache
-        uses: actions/cache/restore@v4
+      - name: Cache Toolchain Clang (AOSP r383902)
+        id: clang-cache
+        uses: actions/cache@v4
         with:
-          path: ${{ env.CCACHE_DIR }}
-          key: ${{ env.CCACHE_KEY }}-${{ runner.os }}-${{ github.ref_name }}-${{ github.run_id }}
-          restore-keys: |
-            ${{ env.CCACHE_KEY }}-${{ runner.os }}-${{ github.ref_name }}-
-            ${{ env.CCACHE_KEY }}-${{ runner.os }}-
-            ${{ env.CCACHE_KEY }}-
+          path: ~/clang
+          key: aosp-clang-r383902-ubuntu24
 
-      - name: Setup KernelSU (${{ inputs.ksu_variant }})
-        id: ksu_version
-        working-directory: kernel_workspace/common
+      - name: Siapkan Toolchain Clang
         run: |
+          set -euo pipefail
+          mkdir -p "$HOME/clang"
+          if [ "${{ steps.clang-cache.outputs.cache-hit }}" != "true" ]; then
+            URL="https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/fcce3268397ce68ee36f9c52f3a55630897328b3/clang-r383902.tar.gz"
+            curl -fL --retry 5 --retry-delay 10 "$URL" -o /tmp/clang.tgz
+            tar -xf /tmp/clang.tgz -C "$HOME/clang"
+            rm -f /tmp/clang.tgz
+          fi
+          CLANG_BIN="$(dirname "$(find "$HOME/clang" \( -type f -o -type l \) -path '*/bin/clang' -print -quit)")"
+          test -x "$CLANG_BIN/clang"
+          echo "$CLANG_BIN" >> "$GITHUB_PATH"
+          "$CLANG_BIN/clang" --version | head -n 1
+
+      - name: Cache CCache
+        uses: actions/cache@v4
+        with:
+          path: ~/.ccache_ice
+          key: ccache-ice-4.19-${{ inputs.ksu_variant }}-${{ github.run_id }}
+          restore-keys: |
+            ccache-ice-4.19-${{ inputs.ksu_variant }}-
+            ccache-ice-4.19-
+
+      - name: Clone Kernel & Pasang ${{ inputs.ksu_variant }}
+        run: |
+          set -euo pipefail
+          git clone --depth=1 --single-branch --branch "${{ inputs.kernel_branch }}" \
+            "${{ inputs.kernel_repo }}" kernel
+          cd kernel
+
+          # Perbaiki multiple definition yylloc untuk GCC host Ubuntu 24.04
+          sed -i 's/^YYLTYPE yylloc;/extern YYLTYPE yylloc;/g' \
+            scripts/dtc/dtc-lexer.l \
+            scripts/dtc/dtc-lexer.lex.c 2>/dev/null || true
+          : > .scmversion
+
           VARIANT="${{ inputs.ksu_variant }}"
           REF="${{ inputs.ksu_branch }}"
 
-          if [ "$VARIANT" == "ReSukiSU" ]; then
-            REF="${REF:-main}"
-            curl -LSs "https://raw.githubusercontent.com/ReSukiSU/ReSukiSU/${REF}/kernel/setup.sh" | bash -s "$REF"
-            KSU_DIR="KernelSU"
-          elif [ "$VARIANT" == "KernelSU-Next" ]; then
+          rm -rf drivers/kernelsu KernelSU KernelSU-Next
+          if [ "$VARIANT" = "KernelSU-Next" ]; then
             REF="${REF:-next}"
             git clone https://github.com/rifsxd/KernelSU-Next.git KernelSU-Next
             git -C KernelSU-Next checkout "$REF"
             ln -sfn ../KernelSU-Next/kernel drivers/kernelsu
-            grep -q 'kernelsu' drivers/Makefile || printf '\nobj-$(CONFIG_KSU) += kernelsu/\n' >> drivers/Makefile
-            grep -q 'drivers/kernelsu/Kconfig' drivers/Kconfig || sed -i '/^endmenu/i source "drivers/kernelsu/Kconfig"' drivers/Kconfig
             KSU_DIR="KernelSU-Next"
           else
             REF="${REF:-v0.9.5}"
             git clone https://github.com/tiann/KernelSU.git KernelSU
             git -C KernelSU checkout "$REF"
             ln -sfn ../KernelSU/kernel drivers/kernelsu
-            grep -q 'kernelsu' drivers/Makefile || printf '\nobj-$(CONFIG_KSU) += kernelsu/\n' >> drivers/Makefile
-            grep -q 'drivers/kernelsu/Kconfig' drivers/Kconfig || sed -i '/^endmenu/i source "drivers/kernelsu/Kconfig"' drivers/Kconfig
             KSU_DIR="KernelSU"
           fi
 
-          KSUVER=$(git -C "$KSU_DIR" rev-list --count HEAD)
-          echo "KSUVER=$KSUVER" >> $GITHUB_ENV
-          echo "ksuver=$KSUVER" >> $GITHUB_OUTPUT
-          echo "KSU_VARIANT_USED=$VARIANT" >> $GITHUB_ENV
-          echo "✅ $VARIANT ($REF) terpasang (commit count: $KSUVER)"
+          grep -q 'kernelsu' drivers/Makefile || printf '\nobj-$(CONFIG_KSU) += kernelsu/\n' >> drivers/Makefile
+          grep -q 'drivers/kernelsu/Kconfig' drivers/Kconfig || sed -i '/^endmenu/i source "drivers/kernelsu/Kconfig"' drivers/Kconfig
 
-      - name: Detect Kernel Version & Defconfig
-        id: kver_detect
-        working-directory: kernel_workspace/common
+          KSUVER="$(git -C "$KSU_DIR" rev-list --count HEAD)"
+          KVER="$(awk '/^VERSION *=/{v=$3} /^PATCHLEVEL *=/{p=$3} /^SUBLEVEL *=/{s=$3} END{print v"."p"."s}' Makefile)"
+          echo "KSU_VARIANT=$VARIANT" >> "$GITHUB_ENV"
+          echo "KSU_REF=$REF" >> "$GITHUB_ENV"
+          echo "KSUVER=$KSUVER" >> "$GITHUB_ENV"
+          echo "KVER=$KVER" >> "$GITHUB_ENV"
+          echo "Kernel: $KVER | $VARIANT ($REF) commit #$KSUVER"
+
+      - name: Konfigurasi Defconfig & Kconfig
+        working-directory: kernel
         run: |
-          KVER=$(awk '/^VERSION *=/{v=$3} /^PATCHLEVEL *=/{p=$3} /^SUBLEVEL *=/{s=$3} END{print v"."p"."s}' Makefile)
-          echo "KVER=$KVER" >> $GITHUB_ENV
-          echo "kver=$KVER" >> $GITHUB_OUTPUT
-          echo "Kernel Version: $KVER"
-
+          set -euo pipefail
           CFG_DIR="arch/arm64/configs"
           TARGET_CFG="${{ inputs.defconfig }}"
 
@@ -201,7 +194,7 @@ jobs:
             fi
 
             if [ -z "$FOUND_CFG" ]; then
-              FOUND_CFG="$(cd "$CFG_DIR" && find . -type f -name '*defconfig*' | sed 's|^\./||' | sort | grep -Ei 'k61v1|mgk_64|a1' | grep -vi 'debug' | head -n 1 || true)"
+              FOUND_CFG="$(cd "$CFG_DIR" && find . -type f -name '*defconfig*' | sed 's|^\./||' | sort | grep -Ei 'k61v1|mgk_64|mt6761' | grep -vi 'debug' | head -n 1 || true)"
             fi
 
             TARGET_CFG="$FOUND_CFG"
@@ -213,29 +206,11 @@ jobs:
             exit 1
           fi
 
-          echo "TARGET_DEFCONFIG=$TARGET_CFG" >> $GITHUB_ENV
-          echo "✅ Defconfig terpilih: $TARGET_CFG"
-
-      - name: Build Kernel (Xiaomi ice 4.19)
-        run: |
-          WORKDIR="$(pwd)"
-          CLANG_BIN="$(dirname "$(find "$WORKDIR/kernel_workspace/clang" \( -type f -o -type l \) -path '*/bin/clang' -print -quit)")"
-          export PATH="$CLANG_BIN:$PATH"
-          clang --version | head -n 1
-
-          export ARCH=arm64
-          export SUBARCH=arm64
-          export CLANG_TRIPLE=aarch64-linux-gnu-
-          export CROSS_COMPILE=aarch64-linux-gnu-
-          export CROSS_COMPILE_COMPAT=arm-linux-gnueabi-
-          export CCACHE_DIR="${{ env.CCACHE_DIR }}"
-          export CCACHE_MAXSIZE="8G"
-
-          mkdir -p out
-          cd kernel_workspace/common
+          echo "DEFCONFIG=$TARGET_CFG" >> "$GITHUB_ENV"
+          echo "Defconfig terpilih: $TARGET_CFG"
 
           MAKE_ARGS=(
-            O="$WORKDIR/out"
+            O=out
             ARCH=arm64
             CC="ccache clang"
             LD=ld.lld
@@ -253,72 +228,110 @@ jobs:
             LLVM_IAS=1
           )
 
-          make "${MAKE_ARGS[@]}" "${{ env.TARGET_DEFCONFIG }}"
+          make "${MAKE_ARGS[@]}" "$TARGET_CFG"
 
-          ./scripts/config --file "$WORKDIR/out/.config" \
-            -e KSU -e OVERLAY_FS -e MODULES \
-            -e TMPFS_XATTR -e TMPFS_POSIX_ACL \
-            -e KALLSYMS -e KALLSYMS_ALL \
-            -e KPROBES -e FTRACE -e TRACING -e EVENT_TRACING -e PROBE_EVENTS -e KPROBE_EVENTS \
-            -e AUDIT -e SECURITY -e SECURITY_NETWORK \
-            -e SECURITY_SELINUX -e SECURITY_SELINUX_BOOTPARAM \
-            -e SECURITY_SELINUX_DEVELOP -e DEFAULT_SECURITY_SELINUX \
-            --set-str LOCALVERSION "-${{ env.KSU_VARIANT_USED }}-ice" \
+          ./scripts/config --file out/.config \
+            -e KSU \
+            -e OVERLAY_FS \
+            -e MODULES \
+            -e TMPFS_XATTR \
+            -e TMPFS_POSIX_ACL \
+            -e KALLSYMS \
+            -e KALLSYMS_ALL \
+            -e KPROBES \
+            -e FTRACE \
+            -e TRACING \
+            -e EVENT_TRACING \
+            -e PROBE_EVENTS \
+            -e KPROBE_EVENTS \
+            -e AUDIT \
+            -e SECURITY \
+            -e SECURITY_NETWORK \
+            -e SECURITY_SELINUX \
+            -e SECURITY_SELINUX_BOOTPARAM \
+            -e SECURITY_SELINUX_DEVELOP \
+            -e DEFAULT_SECURITY_SELINUX \
+            --set-str LOCALVERSION "-${{ env.KSU_VARIANT }}-ice" \
             -d LOCALVERSION_AUTO
 
           if grep -q "ksu_handle_execveat" fs/exec.c 2>/dev/null; then
-            ./scripts/config --file "$WORKDIR/out/.config" -e KSU_MANUAL_HOOK
+            ./scripts/config --file out/.config -e KSU_MANUAL_HOOK
           else
-            ./scripts/config --file "$WORKDIR/out/.config" -e KSU_KPROBES_HOOK
+            ./scripts/config --file out/.config -e KSU_KPROBES_HOOK
           fi
 
-          if [ "${{ inputs.zram_comp }}" == "lz4" ]; then
-            ./scripts/config --file "$WORKDIR/out/.config" -e CRYPTO_LZ4 -e ZRAM_DEF_COMP_LZ4 --set-str ZRAM_DEF_COMP "lz4"
-          elif [ "${{ inputs.zram_comp }}" == "zstd" ]; then
-            ./scripts/config --file "$WORKDIR/out/.config" -e CRYPTO_ZSTD -e ZRAM_DEF_COMP_ZSTD --set-str ZRAM_DEF_COMP "zstd"
-          fi
-
-          if [ "${{ inputs.droidspaces_enable }}" == "true" ]; then
-            ./scripts/config --file "$WORKDIR/out/.config" -e SYSVIPC -e DEVTMPFS -e PID_NS -e POSIX_MQUEUE
-          fi
-
-          if [ "${{ inputs.wakelock_blocker }}" == "true" ]; then
-            ./scripts/config --file "$WORKDIR/out/.config" -e PM_WAKELOCKS -e PM_WAKELOCKS_GC
+          if [ "${{ inputs.zram_comp }}" = "lz4" ]; then
+            ./scripts/config --file out/.config -e CRYPTO_LZ4 -e ZRAM_DEF_COMP_LZ4 --set-str ZRAM_DEF_COMP "lz4"
+          elif [ "${{ inputs.zram_comp }}" = "zstd" ]; then
+            ./scripts/config --file out/.config -e CRYPTO_ZSTD -e ZRAM_DEF_COMP_ZSTD --set-str ZRAM_DEF_COMP "zstd"
           fi
 
           if [ "${{ inputs.bbr_enable }}" != "false" ]; then
-            ./scripts/config --file "$WORKDIR/out/.config" -e TCP_CONG_ADVANCED -e TCP_CONG_BBR -e NET_SCH_FQ -e NET_SCH_FQ_CODEL
-            if [ "${{ inputs.bbr_enable }}" == "default" ]; then
-              ./scripts/config --file "$WORKDIR/out/.config" --set-str DEFAULT_TCP_CONG "bbr"
+            ./scripts/config --file out/.config -e TCP_CONG_ADVANCED -e TCP_CONG_BBR -e NET_SCH_FQ -e NET_SCH_FQ_CODEL
+            if [ "${{ inputs.bbr_enable }}" = "default" ]; then
+              ./scripts/config --file out/.config --set-str DEFAULT_TCP_CONG "bbr"
             fi
+          fi
+
+          if [ "${{ inputs.wireguard }}" = "true" ]; then
+            ./scripts/config --file out/.config -e WIREGUARD
+          fi
+
+          if [ "${{ inputs.droidspaces }}" = "true" ]; then
+            ./scripts/config --file out/.config -e SYSVIPC -e DEVTMPFS -e PID_NS -e POSIX_MQUEUE
           fi
 
           make "${MAKE_ARGS[@]}" olddefconfig
 
           for req in CONFIG_KSU CONFIG_KPROBES CONFIG_KPROBE_EVENTS CONFIG_OVERLAY_FS CONFIG_SECURITY_SELINUX; do
-            if ! grep -q "^${req}=y" "$WORKDIR/out/.config"; then
-              echo "::error::${req} gagal aktif setelah olddefconfig!"
+            if ! grep -q "^${req}=y" out/.config; then
+              echo "::error::${req} tidak aktif setelah olddefconfig!"
               exit 1
             fi
           done
 
-          # Pre-generate flask.h sebelum kompilasi paralel KSU
-          make "${MAKE_ARGS[@]}" security/selinux/flask.h 2>&1 | tee "$WORKDIR/build.log"
-
-          # Kompilasi penuh
-          make -j$(nproc --all) "${MAKE_ARGS[@]}" KCFLAGS="-Wno-error" 2>&1 | tee -a "$WORKDIR/build.log"
-
-      - name: Save CCache
-        if: success()
-        uses: actions/cache/save@v4
-        with:
-          path: ${{ env.CCACHE_DIR }}
-          key: ${{ env.CCACHE_KEY }}-${{ runner.os }}-${{ github.ref_name }}-${{ github.run_id }}
-
-      - name: Package AnyKernel3 ZIP
-        id: create_zip
+      - name: Compile Kernel
+        working-directory: kernel
         run: |
-          BOOT_DIR="out/arch/arm64/boot"
+          set -euo pipefail
+          export CCACHE_DIR="$HOME/.ccache_ice"
+          export CCACHE_MAXSIZE="8G"
+          export CCACHE_COMPILERCHECK="none"
+          ccache -z
+
+          MAKE_ARGS=(
+            O=out
+            ARCH=arm64
+            CC="ccache clang"
+            LD=ld.lld
+            AR=llvm-ar
+            NM=llvm-nm
+            OBJCOPY=llvm-objcopy
+            OBJDUMP=llvm-objdump
+            STRIP=llvm-strip
+            HOSTCC=gcc
+            HOSTCXX=g++
+            CLANG_TRIPLE=aarch64-linux-gnu-
+            CROSS_COMPILE=aarch64-linux-gnu-
+            CROSS_COMPILE_COMPAT=arm-linux-gnueabi-
+            LLVM=1
+            LLVM_IAS=1
+          )
+
+          # Generate flask.h lebih dulu sebelum kompilasi paralel KernelSU
+          make "${MAKE_ARGS[@]}" security/selinux/flask.h 2>&1 | tee "$GITHUB_WORKSPACE/build.log"
+
+          # Kompilasi kernel penuh (pipefail aktif sehingga error langsung terdeteksi)
+          make -j"$(nproc --all)" "${MAKE_ARGS[@]}" \
+            KCFLAGS="-O2 -pipe -Wno-error -Wno-implicit-function-declaration -Wno-implicit-int -Wno-format -Wno-unknown-warning-option" \
+            2>&1 | tee -a "$GITHUB_WORKSPACE/build.log"
+
+          ccache -s
+
+      - name: Bungkus AnyKernel3 ZIP
+        run: |
+          set -euo pipefail
+          BOOT_DIR="kernel/out/arch/arm64/boot"
           KERNEL_IMG=""
           for f in Image.gz-dtb Image.gz Image; do
             if [ -f "$BOOT_DIR/$f" ]; then
@@ -329,8 +342,7 @@ jobs:
           done
 
           if [ -z "$KERNEL_IMG" ]; then
-            echo "::error::File Image tidak ditemukan di $BOOT_DIR"
-            ls -la "$BOOT_DIR" || true
+            echo "::error::Hasil build Image tidak ditemukan di $BOOT_DIR"
             exit 1
           fi
 
@@ -338,71 +350,81 @@ jobs:
           rm -rf AnyKernel3/.git AnyKernel3/.github
           cp "$KERNEL_IMG" AnyKernel3/
 
-          cat > AnyKernel3/anykernel.sh << 'EOF'
-          ### AnyKernel3 Ramdisk Mod Script
-          properties() { '
-          kernel.string=KernelSU-ice-4.19
-          do.devicecheck=1
-          do.modules=0
-          do.systemless=0
-          do.cleanup=1
-          do.cleanuponabort=0
-          device.name1=ice
-          device.name2=a1
-          supported.versions=
-          supported.patchlevels=
-          supported.vendorpatchlevels=
-          '; }
-
-          boot_attributes() {
-          set_perm_recursive 0 0 755 644 $RAMDISK/*;
-          set_perm_recursive 0 0 750 750 $RAMDISK/init* $RAMDISK/sbin;
-          }
-
-          BLOCK=boot;
-          IS_SLOT_DEVICE=auto;
-          RAMDISK_COMPRESSION=auto;
-          PATCH_VBMETA_FLAG=auto;
-
-          . tools/ak3-core.sh;
-
-          dump_boot;
-          write_boot;
-          EOF
+          printf '%s\n' \
+            '### AnyKernel3 Ramdisk Mod Script' \
+            "properties() { '" \
+            "kernel.string=${{ env.KSU_VARIANT }}-ice-${{ env.KVER }}" \
+            'do.devicecheck=0' \
+            'do.modules=0' \
+            'do.systemless=0' \
+            'do.cleanup=1' \
+            'do.cleanuponabort=0' \
+            'device.name1=ice' \
+            'device.name2=snow' \
+            'device.name3=a1' \
+            'supported.versions=' \
+            'supported.patchlevels=' \
+            'supported.vendorpatchlevels=' \
+            "'; }" \
+            '' \
+            'boot_attributes() {' \
+            'set_perm_recursive 0 0 755 644 $RAMDISK/*;' \
+            'set_perm_recursive 0 0 750 750 $RAMDISK/init* $RAMDISK/sbin;' \
+            '}' \
+            '' \
+            'BLOCK=boot;' \
+            'IS_SLOT_DEVICE=auto;' \
+            'RAMDISK_COMPRESSION=auto;' \
+            'PATCH_VBMETA_FLAG=auto;' \
+            '' \
+            '. tools/ak3-core.sh;' \
+            '' \
+            'dump_boot;' \
+            'write_boot;' > AnyKernel3/anykernel.sh
 
           mkdir -p artifacts
-          AK3_NAME="AnyKernel3_${{ env.KSU_VARIANT_USED }}_${{ env.KSUVER }}_${{ env.KVER }}_ice.zip"
-          (cd AnyKernel3 && zip -r9 "../artifacts/$AK3_NAME" . -x README.md '*placeholder')
+          ZIP_NAME="AnyKernel3_${{ env.KSU_VARIANT }}_${{ env.KSUVER }}_${{ env.KVER }}_ice.zip"
+          (cd AnyKernel3 && zip -r9 "../artifacts/$ZIP_NAME" . -x README.md '*placeholder')
           cp "$KERNEL_IMG" artifacts/
-          cp out/.config artifacts/defconfig_final
+          cp kernel/out/.config artifacts/defconfig_final
           cp build.log artifacts/
-          echo "ak3name=$AK3_NAME" >> $GITHUB_OUTPUT
+          echo "ZIP_NAME=$ZIP_NAME" >> "$GITHUB_ENV"
 
-      - name: Upload Artifact
+      - name: Upload Artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ steps.create_zip.outputs.ak3name }}
+          name: ${{ env.KSU_VARIANT }}-ice-${{ env.KVER }}
           path: artifacts/
           retention-days: 14
 
-      - name: Create Release
-        if: ${{ inputs.github_release }}
+      - name: Create GitHub Release
+        if: ${{ inputs.create_release }}
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
         run: |
-          FULL_VERSION="${{ env.KVER }}-${{ env.KSU_VARIANT_USED }}-ice"
-          TIME="$(TZ='Asia/Jakarta' date +'%y%m%d%H%M%S')"
-          gh release create "ice-${FULL_VERSION}-${TIME}" \
-            --repo "${{ github.repository }}" \
-            --title "Xiaomi ice — ${FULL_VERSION}" \
-            --notes "Kernel ${FULL_VERSION} (${{ env.KSU_VARIANT_USED }} #${{ env.KSUVER }})" \
-            artifacts/AnyKernel3_*.zip
+          set -euo pipefail
+          TAG="ice-${{ env.KVER }}-${{ env.KSU_VARIANT }}-$(date +'%Y%m%d-%H%M')"
+          gh release create "$TAG" "artifacts/${{ env.ZIP_NAME }}" \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "Xiaomi ice — ${{ env.KVER }} (${{ env.KSU_VARIANT }})" \
+            --notes "Kernel ${{ env.KVER }} | ${{ env.KSU_VARIANT }} (${{ env.KSU_REF }} #${{ env.KSUVER }}) | Defconfig: ${{ env.DEFCONFIG }}"
 
-      - name: Tampilkan Penyebab Error
+      - name: Ringkasan & Log Error (Jika Gagal)
         if: failure()
         run: |
           if [ -f build.log ]; then
-            echo "=== 50 BARIS ERROR TERAKHIR DARI build.log ==="
-            grep -nE 'fatal error:|error:|\*\*\* |undefined reference|No rule to make target' build.log | tail -n 50 || tail -n 50 build.log
+            echo "=== 60 BARIS ERROR TERAKHIR ==="
+            grep -nE 'fatal error:|error:|\*\*\* |undefined reference|No rule to make target' build.log | tail -n 60 || tail -n 60 build.log
           fi
+
+      - name: Upload Debug Log (Jika Gagal)
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: failed-build-logs-ice
+          path: |
+            build.log
+            kernel/out/.config
+          if-no-files-found: ignore
+          retention-days: 7
           
