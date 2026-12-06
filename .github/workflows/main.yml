@@ -112,8 +112,8 @@ jobs:
           upower_dir = "drivers/misc/mediatek/base/power/include/upower_v2"
           upower_hdr = os.path.join(upower_dir, "mtk_unified_power.h")
           if os.path.isfile(upower_hdr):
-              print("=== ISI DIREKTORI upower_v2 ===")
-              print(sorted(os.listdir(upower_dir)))
+              avail = set(os.listdir(upower_dir))
+              print("=== HEADER DI upower_v2 ===", sorted(avail))
               with open(upower_hdr, "r", errors="ignore") as f:
                   h_lines = f.readlines()
               last_cfg = None
@@ -124,11 +124,9 @@ jobs:
                   if m_if:
                       last_cfg = m_if.group(1)
                   m_inc = re.search(r'#include\s+"(mtk_unified_power_[^"]+\.h)"', line)
-                  if m_inc and last_cfg:
-                      inc_file = m_inc.group(1)
-                      if os.path.isfile(os.path.join(upower_dir, inc_file)):
-                          print(f"Header cocok: {inc_file} -> {last_cfg}")
-                          guards.add(last_cfg)
+                  if m_inc and last_cfg and m_inc.group(1) in avail:
+                      print(f"Menggunakan header: {m_inc.group(1)} -> {last_cfg}")
+                      guards.add(last_cfg)
 
           targets = (
               "perf_order_domains",
@@ -159,6 +157,7 @@ jobs:
                                   guards.add(m)
 
           deps_map = {}
+          choice_groups = []
           for dirpath, _, filenames in os.walk("."):
               if "/.git" in dirpath or "/out" in dirpath:
                   continue
@@ -169,12 +168,26 @@ jobs:
                   try:
                       with open(path, "r", errors="ignore") as f:
                           cur_cfg = None
+                          in_choice = False
+                          cur_choice = []
                           for raw in f:
                               s = raw.strip()
+                              if re.match(r"^choice\b", s):
+                                  in_choice = True
+                                  cur_choice = []
+                                  continue
+                              if re.match(r"^endchoice\b", s):
+                                  if cur_choice:
+                                      choice_groups.append(set(cur_choice))
+                                  in_choice = False
+                                  cur_choice = []
+                                  continue
                               m_cfg = re.match(r"^(?:menu)?config\s+([A-Z0-9_]+)", s)
                               if m_cfg:
                                   cur_cfg = "CONFIG_" + m_cfg.group(1)
                                   deps_map.setdefault(cur_cfg, set())
+                                  if in_choice:
+                                      cur_choice.append(cur_cfg)
                               elif cur_cfg and s.startswith("depends on "):
                                   expr = s[len("depends on "):].split("||")[0]
                                   for sym in re.findall(r"\b([A-Z0-9_]+)\b", expr):
@@ -184,7 +197,7 @@ jobs:
                       continue
 
           to_enable = set(guards)
-          for _ in range(4):
+          for _ in range(5):
               added = set()
               for cfg in list(to_enable):
                   for dep in deps_map.get(cfg, set()):
@@ -192,13 +205,24 @@ jobs:
                           added.add(dep)
               to_enable |= added
 
+          for grp in choice_groups:
+              chosen = grp & to_enable
+              if chosen:
+                  keep = "CONFIG_MACH_MT6761" if "CONFIG_MACH_MT6761" in chosen else sorted(chosen)[0]
+                  for other in grp:
+                      if other != keep:
+                          to_enable.discard(other)
+                          subprocess.run(["./scripts/config", "--file", "out/.config", "--disable", other], check=False)
+
           for cfg in sorted(to_enable):
               subprocess.run(["./scripts/config", "--file", "out/.config", "--enable", cfg], check=False)
+
+          subprocess.run(["./scripts/config", "--file", "out/.config", "--set-str", "CONFIG_MTK_PLATFORM", "mt6761"], check=False)
           EOF
 
           make O=out ARCH=arm64 olddefconfig
-          echo "=== STATUS KCONFIG UTAMA ==="
-          grep -E "CONFIG_(MACH_MT6761|NO_HZ_COMMON|MTK_UNIFY_POWER|KSU)=" out/.config || true
+          echo "=== STATUS KCONFIG SETELAH olddefconfig ==="
+          grep -E "CONFIG_(ARCH_MEDIATEK|MACH_MT[0-9]+|MTK_PLATFORM|NO_HZ_COMMON|MTK_UNIFY_POWER|KSU)=" out/.config || true
 
       - name: Compile Kernel
         run: |
@@ -231,39 +255,5 @@ jobs:
 
           BOOT_IMG="out/arch/arm64/boot/${{ github.event.inputs.boot_image }}"
           if [ ! -f "$BOOT_IMG" ]; then
-            echo "ERROR: File $BOOT_IMG tidak ditemukan! Daftar file di out/arch/arm64/boot/:"
-            ls -la out/arch/arm64/boot/
-            exit 1
-          fi
-
-      - name: Packaging ke AnyKernel3 Zip
-        id: pack
-        run: |
-          git clone --depth=1 "${{ github.event.inputs.anykernel_repo }}" AnyKernel3
-          rm -rf AnyKernel3/.git
-
-          if [ "${{ github.event.inputs.anykernel_repo }}" = "https://github.com/osm0sis/AnyKernel3" ]; then
-            sed -i 's/do.devicecheck=1/do.devicecheck=0/g' AnyKernel3/anykernel.sh
-            sed -i 's|block=/dev/block/platform/omap/omap_hsmmc.0/by-name/boot;|block=auto;|g' AnyKernel3/anykernel.sh
-            sed -i 's/is_slot_device=0;/is_slot_device=auto;/g' AnyKernel3/anykernel.sh
-          fi
-
-          cp "out/arch/arm64/boot/${{ github.event.inputs.boot_image }}" AnyKernel3/
-          [ -f "out/arch/arm64/boot/dtbo.img" ] && cp "out/arch/arm64/boot/dtbo.img" AnyKernel3/
-
-          BUILD_DATE=$(TZ=Asia/Jakarta date +"%Y%m%d-%H%M")
-          ZIP_NAME="KernelSU-ice-${BUILD_DATE}.zip"
-
-          cd AnyKernel3
-          zip -r9 "../$ZIP_NAME" . -x "*.git*" "README.md" "*placeholder"
-          cd ..
-
-          echo "zip_name=$ZIP_NAME" >> "$GITHUB_OUTPUT"
-
-      - name: Upload Hasil Flashable Zip
-        uses: actions/upload-artifact@v4
-        with:
-          name: ${{ steps.pack.outputs.zip_name }}
-          path: ${{ steps.pack.outputs.zip_name }}
-          retention-days: 14
-          
+            echo "ERROR: File $BOOT_IMG tidak ditemukan! Daftar file di out/arch/arm64
+            
