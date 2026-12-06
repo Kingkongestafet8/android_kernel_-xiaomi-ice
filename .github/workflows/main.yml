@@ -122,32 +122,29 @@ jobs:
         run: |
           export ARCH=arm64
           export SUBARCH=arm64
-
-          echo "=== SCRIPT BUILD & DEFCONFIG DI REPO ==="
-          ls -la build*.sh compile*.sh 2>/dev/null || true
-          find arch/arm64/configs -maxdepth 3 -type f | sort
+          export PATH="$GITHUB_WORKSPACE/clang/bin:$PATH"
 
           TARGET_CFG="arch/arm64/configs/${{ github.event.inputs.defconfig }}"
           ACTIVE_LINES=$(grep -cve '^\s*\(#\|$\)' "$TARGET_CFG" || echo 0)
           BASE_CFG=""
           for cand in \
             "arch/arm64/configs/k61v1_64_bsp_defconfig" \
-            "arch/arm64/configs/mt6761_defconfig" \
-            "arch/arm64/configs/vendor/ice_defconfig"; do
+            "arch/arm64/configs/mt6761_defconfig"; do
             if [ -f "$cand" ] && [ "$cand" != "$TARGET_CFG" ]; then
               CAND_LINES=$(grep -cve '^\s*\(#\|$\)' "$cand" || echo 0)
-              if [ "$CAND_LINES" -gt 800 ]; then
+              if [ "$CAND_LINES" -gt 1500 ]; then
                 BASE_CFG="$cand"
                 break
               fi
             fi
           done
 
-          if [ "$ACTIVE_LINES" -lt 250 ] && [ -n "$BASE_CFG" ]; then
-            echo "Menggabungkan base defconfig $BASE_CFG dengan $TARGET_CFG"
-            ARCH=arm64 scripts/kconfig/merge_config.sh -m -O out "$BASE_CFG" "$TARGET_CFG"
+          mkdir -p out
+          if [ "$ACTIVE_LINES" -lt 1200 ] && [ -n "$BASE_CFG" ]; then
+            echo "Menggabungkan base defconfig $BASE_CFG ($CAND_LINES baris) dengan $TARGET_CFG ($ACTIVE_LINES baris)"
+            ARCH=arm64 CC=clang LLVM=1 scripts/kconfig/merge_config.sh -m -O out "$BASE_CFG" "$TARGET_CFG"
           else
-            make O=out ARCH=arm64 "${{ github.event.inputs.defconfig }}"
+            make O=out ARCH=arm64 CC=clang LLVM=1 "${{ github.event.inputs.defconfig }}"
           fi
 
           python3 - << 'EOF'
@@ -156,14 +153,21 @@ jobs:
           guards = {
               "CONFIG_ARCH_MEDIATEK",
               "CONFIG_MACH_MT6761",
+              "CONFIG_SMP",
+              "CONFIG_CGROUPS",
+              "CONFIG_CGROUP_SCHED",
+              "CONFIG_FAIR_GROUP_SCHED",
               "CONFIG_NO_HZ_COMMON",
               "CONFIG_NO_HZ_IDLE",
               "CONFIG_HIGH_RES_TIMERS",
               "CONFIG_MTK_UNIFY_POWER",
               "CONFIG_ENERGY_MODEL",
               "CONFIG_MTK_EAS",
+              "CONFIG_MTK_SCHED_BOOST",
               "CONFIG_SCHED_TUNE",
               "CONFIG_UCLAMP_TASK",
+              "CONFIG_UCLAMP_TASK_GROUP",
+              "CONFIG_CPU_FREQ",
               "CONFIG_CPU_FREQ_GOV_SCHEDUTIL",
           }
 
@@ -209,6 +213,8 @@ jobs:
               "nohz_flags",
               "NOHZ_BALANCE_KICK",
               "cpu_util_freq",
+              "uclamp_st_restrict",
+              "uclamp_update_root_tg",
           )
 
           for root_dir in ("kernel", "include", "drivers"):
@@ -252,16 +258,17 @@ jobs:
                               if m_cfg:
                                   cur_cfg = "CONFIG_" + m_cfg.group(1)
                                   deps_map.setdefault(cur_cfg, set())
-                              elif cur_cfg and s.startswith("depends on "):
-                                  expr = s[len("depends on "):].split("||")[0]
+                              elif cur_cfg and (s.startswith("depends on ") or s.startswith("select ")):
+                                  expr = s.split(" ", 2)[-1].split("||")[0]
+                                  expr = re.sub(r"!\s*[A-Z0-9_]+", "", expr)
                                   for sym in re.findall(r"\b([A-Z0-9_]+)\b", expr):
-                                      if sym not in ("AND", "OR", "IF", "Y", "N", "M"):
+                                      if sym not in ("AND", "OR", "IF", "Y", "N", "M", "ON"):
                                           deps_map[cur_cfg].add("CONFIG_" + sym)
                   except Exception:
                       continue
 
           to_enable = set(guards)
-          for _ in range(5):
+          for _ in range(6):
               added = set()
               for cfg in list(to_enable):
                   for dep in deps_map.get(cfg, set()):
@@ -280,7 +287,7 @@ jobs:
           subprocess.run(["./scripts/config", "--file", "out/.config", "--set-str", "CONFIG_MTK_PLATFORM", "mt6761"], check=False)
           EOF
 
-          make O=out ARCH=arm64 olddefconfig
+          make O=out ARCH=arm64 CC=clang LLVM=1 LLVM_IAS=1 olddefconfig
 
           python3 - << 'EOF'
           import os
@@ -299,7 +306,7 @@ jobs:
           EOF
 
           echo "=== STATUS KCONFIG SETELAH olddefconfig ==="
-          grep -E "CONFIG_(ARCH_MEDIATEK|MACH_MT[0-9]+|MTK_PLATFORM|MTK_EAS|NO_HZ_COMMON|MTK_UNIFY_POWER|KSU)=" out/.config || true
+          grep -E "CONFIG_(ARCH_MEDIATEK|MACH_MT[0-9]+|MTK_PLATFORM|MTK_EAS|SCHED_TUNE|UCLAMP_TASK|CGROUP_SCHED|NO_HZ_COMMON|MTK_UNIFY_POWER|KSU)=" out/.config || true
 
       - name: Compile Kernel
         run: |
