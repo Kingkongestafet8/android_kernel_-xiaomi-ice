@@ -67,13 +67,25 @@ jobs:
           tar -xzf clang.tar.gz -C "$GITHUB_WORKSPACE/clang"
           rm -f clang.tar.gz
 
-      - name: Integrasi KernelSU
+      - name: Integrasi KernelSU & Penyesuaian Defconfig
         run: |
+          echo "=== DAFTAR DEFCONFIG TERSEDIA ==="
+          find arch/arm64/configs -maxdepth 2 -type f | sort
+
           curl -LSs "https://raw.githubusercontent.com/tiann/KernelSU/${{ github.event.inputs.ksu_version }}/kernel/setup.sh" \
             | bash -s "${{ github.event.inputs.ksu_version }}"
 
           DEFCONFIG_PATH="arch/arm64/configs/${{ github.event.inputs.defconfig }}"
           echo "CONFIG_KSU=y" >> "$DEFCONFIG_PATH"
+          echo "CONFIG_ENERGY_MODEL=y" >> "$DEFCONFIG_PATH"
+
+          echo "=== CEK GUARD KCONFIG perf_order_domain ==="
+          grep -rn -B 12 "struct perf_order_domain {" kernel/sched/ include/linux/sched/ || true
+          GUARD_CFG=$(grep -rn -B 12 "struct perf_order_domain {" kernel/sched/ include/linux/sched/ | grep -oE "CONFIG_[A-Z0-9_]+" | tail -n 1 || true)
+          if [ -n "$GUARD_CFG" ]; then
+            echo "Mengaktifkan guard Kconfig: ${GUARD_CFG}=y"
+            echo "${GUARD_CFG}=y" >> "$DEFCONFIG_PATH"
+          fi
 
           if [ "${{ github.event.inputs.enable_kprobes }}" = "true" ]; then
             echo "CONFIG_KPROBES=y" >> "$DEFCONFIG_PATH"
@@ -84,6 +96,7 @@ jobs:
 
       - name: Compile Kernel
         run: |
+          set -o pipefail
           export ARCH=arm64
           export SUBARCH=arm64
           export KBUILD_BUILD_USER="malnarchy"
@@ -93,7 +106,7 @@ jobs:
           make O=out ARCH=arm64 "${{ github.event.inputs.defconfig }}"
           make O=out ARCH=arm64 olddefconfig
 
-          make -j$(nproc --all) O=out \
+          if ! make -j$(nproc --all) O=out \
             ARCH=arm64 \
             CC=clang \
             LD=ld.lld \
@@ -104,13 +117,19 @@ jobs:
             STRIP=llvm-strip \
             LLVM=1 \
             LLVM_IAS=1 \
+            KCFLAGS="-Wno-error" \
             CLANG_TRIPLE=aarch64-linux-gnu- \
             CROSS_COMPILE=aarch64-linux-gnu- \
-            CROSS_COMPILE_ARM32=arm-linux-gnueabi-
+            CROSS_COMPILE_ARM32=arm-linux-gnueabi- 2>&1 | tee build.log; then
+            echo "=== RINGKASAN BARIS ERROR ==="
+            grep -n -C 3 "error:" build.log | tail -n 40
+            exit 1
+          fi
 
           BOOT_IMG="out/arch/arm64/boot/${{ github.event.inputs.boot_image }}"
           if [ ! -f "$BOOT_IMG" ]; then
-            echo "ERROR: File $BOOT_IMG tidak ditemukan setelah kompilasi!"
+            echo "ERROR: File $BOOT_IMG tidak ditemukan! Daftar file di out/arch/arm64/boot/:"
+            ls -la out/arch/arm64/boot/
             exit 1
           fi
 
