@@ -1,402 +1,306 @@
-name: Build KernelSU AnyKernel3
+# Simpan sebagai: .github/workflows/build-kernelsu.yml
+# Jalankan dari tab Actions -> "Build Kernel + KernelSU (Xiaomi ice)" -> Run workflow
+
+name: Build Kernel + KernelSU (Xiaomi ice)
 
 on:
   workflow_dispatch:
     inputs:
+      kernel_repo:
+        description: "URL repo source kernel (titik di akhir nama repo memang bagian dari namanya)"
+        required: true
+        default: "https://github.com/malnarchy/android_kernel_-xiaomi-ice-s-..git"
+      kernel_branch:
+        description: "Branch source kernel"
+        required: true
+        default: "main"
       defconfig:
-        description: "Nama file defconfig target"
+        description: "Nama defconfig di arch/arm64/configs (kosong = cari otomatis)"
         required: true
         default: "ice_defconfig"
-      boot_image:
-        description: "Nama file output kernel (Image.gz-dtb / Image.gz / Image)"
+      ksu_repo:
+        description: "Repo KernelSU"
         required: true
-        default: "Image.gz-dtb"
-      ksu_version:
-        description: "Tag/Branch KernelSU (gunakan v0.9.5 untuk kernel non-GKI 4.19)"
+        default: "https://github.com/tiann/KernelSU"
+      ksu_ref:
+        description: "Tag/branch/commit KernelSU (v0.9.5 = rilis resmi terakhir yang mendukung non-GKI)"
         required: true
         default: "v0.9.5"
-      enable_kprobes:
-        description: "Aktifkan Kprobes otomatis via defconfig (matikan jika memakai manual hooks)"
+      extra_configs:
+        description: "Opsi CONFIG tambahan yang di-enable, pisahkan dengan spasi, tanpa awalan CONFIG_ (opsional)"
+        required: false
+        default: ""
+      clang_url:
+        description: "URL tarball Clang kustom (kosong = AOSP clang-r383902)"
+        required: false
+        default: ""
+      make_zip:
+        description: "Buat zip flashable (AnyKernel3)"
         type: boolean
         default: true
-      anykernel_repo:
-        description: "URL repo AnyKernel3 (default: osm0sis/AnyKernel3)"
-        required: true
-        default: "https://github.com/osm0sis/AnyKernel3"
+      create_release:
+        description: "Upload hasil ke GitHub Releases di repo ini"
+        type: boolean
+        default: false
 
 jobs:
   build:
-    name: Compile & Pack KernelSU
+    name: Build kernel
     runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    permissions:
+      contents: write
+    defaults:
+      run:
+        shell: bash
+    env:
+      KERNEL_REPO: ${{ inputs.kernel_repo }}
+      KERNEL_BRANCH: ${{ inputs.kernel_branch }}
+      DEFCONFIG_INPUT: ${{ inputs.defconfig }}
+      KSU_REPO: ${{ inputs.ksu_repo }}
+      KSU_REF: ${{ inputs.ksu_ref }}
+      EXTRA_CONFIGS: ${{ inputs.extra_configs }}
+      CLANG_URL: ${{ inputs.clang_url }}
+      ARCH: arm64
+      LLVM: "1"
+      LLVM_IAS: "1"
+      CLANG_TRIPLE: aarch64-linux-gnu-
+      CROSS_COMPILE: aarch64-linux-gnu-
+      CROSS_COMPILE_COMPAT: arm-linux-gnueabi-
+      KBUILD_BUILD_USER: github-actions
+      KBUILD_BUILD_HOST: github
+      KMAKE_ARGS: O=out ARCH=arm64 CC=clang LD=ld.lld AR=llvm-ar NM=llvm-nm OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump STRIP=llvm-strip CLANG_TRIPLE=aarch64-linux-gnu- CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_COMPAT=arm-linux-gnueabi- HOSTCC=gcc HOSTCXX=g++ LLVM=1 LLVM_IAS=1
 
     steps:
-      - name: Bersihkan Ruang Penyimpanan Runner
+      - name: Bebaskan ruang disk
         run: |
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
-          df -h
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL || true
+          df -h /
 
-      - name: Install Dependensi Build
+      - name: Pasang dependensi
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            bc bison build-essential ccache cpio curl flex git \
-            kmod libelf-dev libssl-dev libxml2-dev lld llvm python3 \
-            binutils-aarch64-linux-gnu binutils-arm-linux-gnueabi \
-            device-tree-compiler unzip wget xz-utils zip
-          if [ ! -f /usr/lib/x86_64-linux-gnu/libxml2.so.2 ]; then
-            LIBXML=$(find /usr/lib/x86_64-linux-gnu -name "libxml2.so.*" | head -n 1)
-            [ -n "$LIBXML" ] && sudo ln -sf "$LIBXML" /usr/lib/x86_64-linux-gnu/libxml2.so.2
-          fi
+            bc bison build-essential ca-certificates cpio curl flex git \
+            libelf-dev libncurses-dev libssl-dev lz4 python3 python-is-python3 \
+            u-boot-tools unzip xz-utils zip zstd \
+            gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi
+          sudo ln -sf /usr/lib/x86_64-linux-gnu/libtinfo.so.6 /usr/lib/x86_64-linux-gnu/libtinfo.so.5
+          sudo ln -sf /usr/lib/x86_64-linux-gnu/libncurses.so.6 /usr/lib/x86_64-linux-gnu/libncurses.so.5
 
-      - name: Checkout Source Code Kernel
-        uses: actions/checkout@v4
-        with:
-          repository: malnarchy/android_kernel_-xiaomi-ice-s-.
-          submodules: recursive
-          fetch-depth: 1
-
-      - name: Unduh Toolchain ZyCromerZ Clang
+      - name: Clone source kernel
         run: |
-          mkdir -p "$GITHUB_WORKSPACE/clang"
-          CLANG_URL=$(curl -sL -H "Authorization: Bearer ${{ secrets.GITHUB_TOKEN }}" \
-            "https://api.github.com/repos/ZyCromerZ/Clang/releases?per_page=5" \
-            | grep -oE 'https://[^"]+\.tar\.(gz|xz)' \
-            | head -n 1 || true)
-          if [ -z "$CLANG_URL" ]; then
-            CLANG_URL="https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/main/clang-r487747c.tar.gz"
+          git clone --depth=1 --single-branch --branch "$KERNEL_BRANCH" "$KERNEL_REPO" kernel
+          git -C kernel log -1 --format='Source kernel: %h %s'
+          # Patch multiple definition yylloc untuk GCC 13 di Ubuntu 24.04
+          sed -i 's/^YYLTYPE yylloc;/extern YYLTYPE yylloc;/g' \
+            kernel/scripts/dtc/dtc-lexer.l \
+            kernel/scripts/dtc/dtc-lexer.lex.c 2>/dev/null || true
+
+      - name: Siapkan toolchain Clang
+        run: |
+          mkdir -p "$HOME/clang"
+          URL="${CLANG_URL:-https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/fcce3268397ce68ee36f9c52f3a55630897328b3/clang-r383902.tar.gz}"
+          echo "Download: $URL"
+          curl -fL --retry 5 --retry-delay 15 --retry-all-errors "$URL" -o /tmp/clang.tgz
+          tar -xf /tmp/clang.tgz -C "$HOME/clang"
+          rm -f /tmp/clang.tgz
+
+          CLANG_BIN="$(dirname "$(find "$HOME/clang" \( -type f -o -type l \) -path '*/bin/clang' -print -quit)")"
+          if [ ! -x "$CLANG_BIN/clang" ]; then
+            echo "::error::bin/clang tidak ditemukan di dalam tarball Clang"
+            exit 1
           fi
-          echo "Mengunduh Clang dari: $CLANG_URL"
-          wget -q "$CLANG_URL" -O clang_archive
-          tar -xf clang_archive -C "$GITHUB_WORKSPACE/clang"
-          rm -f clang_archive
-          if [ ! -f "$GITHUB_WORKSPACE/clang/bin/clang" ]; then
-            CLANG_BIN_DIR=$(find "$GITHUB_WORKSPACE/clang" -type f -name "clang" -exec dirname {} \; | head -n 1)
-            if [ -n "$CLANG_BIN_DIR" ] && [ "$CLANG_BIN_DIR" != "$GITHUB_WORKSPACE/clang/bin" ]; then
-              mv "$(dirname "$CLANG_BIN_DIR")"/* "$GITHUB_WORKSPACE/clang/"
+          echo "$CLANG_BIN" >> "$GITHUB_PATH"
+          "$CLANG_BIN/clang" --version | sed -n 1p
+
+      - name: Integrasikan KernelSU ke source kernel
+        working-directory: kernel
+        run: |
+          git config --global user.name "github-actions"
+          git config --global user.email "github-actions@users.noreply.github.com"
+
+          if [ -e drivers/kernelsu ] && [ ! -L drivers/kernelsu ]; then
+            echo "::warning::drivers/kernelsu sudah ada di source, langkah integrasi dilewati"
+          else
+            git clone "$KSU_REPO" KernelSU
+            git -C KernelSU checkout "$KSU_REF"
+            echo "KernelSU: $(git -C KernelSU describe --tags --always), jumlah commit: $(git -C KernelSU rev-list --count HEAD)"
+
+            ln -sfn ../KernelSU/kernel drivers/kernelsu
+            grep -q 'kernelsu' drivers/Makefile || printf '\nobj-$(CONFIG_KSU) += kernelsu/\n' >> drivers/Makefile
+            grep -q 'drivers/kernelsu/Kconfig' drivers/Kconfig || sed -i '/^endmenu/i source "drivers/kernelsu/Kconfig"' drivers/Kconfig
+          fi
+
+          : > .scmversion
+
+      - name: Konfigurasi kernel (defconfig + KernelSU + kprobe + SELinux)
+        working-directory: kernel
+        run: |
+          CFG_DIR=arch/arm64/configs
+          DEFCONFIG="$DEFCONFIG_INPUT"
+          if [ -z "$DEFCONFIG" ] || [ ! -f "$CFG_DIR/$DEFCONFIG" ]; then
+            if [ -n "$DEFCONFIG" ]; then
+              echo "::warning::$DEFCONFIG tidak ditemukan langsung di $CFG_DIR, mencari otomatis..."
             fi
+            DEFCONFIG="$(cd "$CFG_DIR" && find . -type f -name '*defconfig' | sed 's|^\./||' | sort \
+              | grep -Ei 'ice|k61v1|mgk_64' | grep -vi debug | sed -n 1p || true)"
           fi
+          if [ -z "$DEFCONFIG" ]; then
+            echo "::error::Defconfig tidak ditemukan. Isi input 'defconfig'. Yang tersedia:"
+            find "$CFG_DIR" -maxdepth 3 -type f | sed "s|^$CFG_DIR/||" | sort
+            exit 1
+          fi
+          echo "Defconfig dipakai: $DEFCONFIG"
+          echo "DEFCONFIG=$DEFCONFIG" >> "$GITHUB_ENV"
 
-      - name: Integrasi KernelSU & Patch Source
+          make $KMAKE_ARGS "$DEFCONFIG"
+
+          ./scripts/config --file out/.config \
+            -e KSU -e OVERLAY_FS -e MODULES \
+            -e KALLSYMS -e KALLSYMS_ALL \
+            -e KPROBES -e FTRACE -e TRACING -e EVENT_TRACING -e PROBE_EVENTS -e KPROBE_EVENTS \
+            -e AUDIT -e SECURITY -e SECURITY_NETWORK \
+            -e SECURITY_SELINUX -e SECURITY_SELINUX_BOOTPARAM \
+            -e SECURITY_SELINUX_DEVELOP -e DEFAULT_SECURITY_SELINUX
+
+          for s in $EXTRA_CONFIGS; do
+            ./scripts/config --file out/.config -e "${s#CONFIG_}"
+          done
+
+          make $KMAKE_ARGS olddefconfig
+
+          for s in KSU KPROBES KPROBE_EVENTS OVERLAY_FS SECURITY_SELINUX; do
+            if ! grep -q "^CONFIG_${s}=y" out/.config; then
+              echo "::error::CONFIG_${s} tidak aktif setelah olddefconfig"
+              grep -E "CONFIG_(KSU|FTRACE|KPROBES|KPROBE_EVENTS|OVERLAY_FS|MODULES|SECURITY|SECURITY_SELINUX|AUDIT)" out/.config || true
+              exit 1
+            fi
+          done
+          grep -E '^CONFIG_(KSU|FTRACE|KPROBES|KPROBE_EVENTS|OVERLAY_FS|MODULES|SECURITY_SELINUX)=' out/.config
+
+          KVER="$(awk '/^VERSION *=/{v=$3} /^PATCHLEVEL *=/{p=$3} /^SUBLEVEL *=/{s=$3} END{print v"."p"."s}' Makefile)"
+          echo "KVER=$KVER" >> "$GITHUB_ENV"
+
+      - name: Build kernel
+        working-directory: kernel
         run: |
-          curl -LSs "https://raw.githubusercontent.com/tiann/KernelSU/${{ github.event.inputs.ksu_version }}/kernel/setup.sh" \
-            | bash -s "${{ github.event.inputs.ksu_version }}"
+          make $KMAKE_ARGS security/selinux/flask.h 2>&1 | tee "$GITHUB_WORKSPACE/build.log"
+          make $KMAKE_ARGS -j"$(nproc)" 2>&1 | tee -a "$GITHUB_WORKSPACE/build.log"
+          make $KMAKE_ARGS dtbs 2>&1 | tee -a "$GITHUB_WORKSPACE/build.log" || true
 
-          DEFCONFIG_PATH="arch/arm64/configs/${{ github.event.inputs.defconfig }}"
-          echo "CONFIG_KSU=y" >> "$DEFCONFIG_PATH"
-
-          if [ "${{ github.event.inputs.enable_kprobes }}" = "true" ]; then
-            echo "CONFIG_KPROBES=y" >> "$DEFCONFIG_PATH"
-            echo "CONFIG_HAVE_KPROBES=y" >> "$DEFCONFIG_PATH"
-            echo "CONFIG_KPROBE_EVENTS=y" >> "$DEFCONFIG_PATH"
-            echo "CONFIG_OVERLAY_FS=y" >> "$DEFCONFIG_PATH"
+      - name: Kumpulkan hasil build
+        run: |
+          BOOT=kernel/out/arch/arm64/boot
+          mkdir -p artifacts/dtb
+          found=0
+          for f in Image Image.gz Image.gz-dtb; do
+            if [ -f "$BOOT/$f" ]; then
+              cp "$BOOT/$f" artifacts/
+              found=1
+            fi
+          done
+          if [ "$found" = 0 ]; then
+            echo "::error::Tidak ada file Image di $BOOT, build gagal"
+            ls -la "$BOOT" || true
+            exit 1
           fi
+          find "$BOOT/dts" -type f \( -name '*.dtb' -o -name '*.dtbo' \) -exec cp {} artifacts/dtb/ \; 2>/dev/null || true
+          cp kernel/out/.config artifacts/kernel.config
+          cp build.log artifacts/build.log
 
-          python3 - << 'EOF'
-          import os
-          tuning_file = "kernel/sched/extension/tuning.c"
-          if os.path.isfile(tuning_file):
-              with open(tuning_file, "r", errors="ignore") as f:
-                  t_lines = f.readlines()
-              new_lines = []
-              i = 0
-              patched = False
-              while i < len(t_lines):
-                  if (
-                      i + 2 < len(t_lines)
-                      and t_lines[i].strip() == "}"
-                      and "return cpu_prefer;" in t_lines[i + 1]
-                      and t_lines[i + 2].strip() == "}"
-                  ):
-                      print(f"Menghapus kurung kurawal berlebih pada {tuning_file} baris {i+1}")
-                      patched = True
-                      i += 1
-                      continue
-                  new_lines.append(t_lines[i])
-                  i += 1
-              if patched:
-                  with open(tuning_file, "w") as f:
-                      f.writelines(new_lines)
+          {
+            echo "### Build selesai"
+            echo "- Kernel: \`$KVER\`"
+            echo "- KernelSU: \`$KSU_REF\`"
+            echo "- Defconfig: \`$DEFCONFIG\`"
+            echo "- Compiler: \`$(clang --version | sed -n 1p)\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+          ls -lh artifacts
+
+      - name: Buat zip flashable (AnyKernel3)
+        if: ${{ inputs.make_zip }}
+        continue-on-error: true
+        run: |
+          git clone --depth=1 https://github.com/osm0sis/AnyKernel3.git ak3
+          cd ak3
+          rm -rf .git .github
+
+          cat > anykernel.sh <<'EOF'
+          ### AnyKernel3 - skrip minimal
+          properties() { '
+          kernel.string=__KSTR__
+          do.devicecheck=0
+          do.modules=0
+          do.systemless=0
+          do.cleanup=1
+          do.cleanuponabort=0
+          device.name1=ice
+          supported.versions=
+          supported.patchlevels=
+          supported.vendorpatchlevels=
+          '; } # end properties
+
+          boot_attributes() {
+          set_perm_recursive 0 0 755 644 $RAMDISK/*;
+          set_perm_recursive 0 0 750 750 $RAMDISK/init* $RAMDISK/sbin;
+          } # end attributes
+
+          BLOCK=boot;
+          IS_SLOT_DEVICE=auto;
+          RAMDISK_COMPRESSION=auto;
+          PATCH_VBMETA_FLAG=auto;
+
+          . tools/ak3-core.sh;
+
+          dump_boot;
+          write_boot;
           EOF
+          sed -i "s|__KSTR__|KernelSU ice ${KVER} (${KSU_REF})|" anykernel.sh
 
-      - name: Konfigurasi Defconfig & Aktifkan Guard Kconfig
-        run: |
-          export ARCH=arm64
-          export SUBARCH=arm64
-          export PATH="$GITHUB_WORKSPACE/clang/bin:$PATH"
-
-          TARGET_CFG="arch/arm64/configs/${{ github.event.inputs.defconfig }}"
-          ACTIVE_LINES=$(grep -cve '^\s*\(#\|$\)' "$TARGET_CFG" || echo 0)
-          BASE_CFG=""
-          for cand in \
-            "arch/arm64/configs/k61v1_64_bsp_defconfig" \
-            "arch/arm64/configs/mt6761_defconfig"; do
-            if [ -f "$cand" ] && [ "$cand" != "$TARGET_CFG" ]; then
-              CAND_LINES=$(grep -cve '^\s*\(#\|$\)' "$cand" || echo 0)
-              if [ "$CAND_LINES" -gt 1500 ]; then
-                BASE_CFG="$cand"
-                break
-              fi
+          BOOT=../kernel/out/arch/arm64/boot
+          for f in Image.gz-dtb Image.gz Image; do
+            if [ -f "$BOOT/$f" ]; then
+              cp "$BOOT/$f" .
+              echo "Kernel yang masuk zip: $f"
+              break
             fi
           done
 
-          mkdir -p out
-          if [ "$ACTIVE_LINES" -lt 1200 ] && [ -n "$BASE_CFG" ]; then
-            echo "Menggabungkan base defconfig $BASE_CFG ($CAND_LINES baris) dengan $TARGET_CFG ($ACTIVE_LINES baris)"
-            ARCH=arm64 CC=clang LLVM=1 scripts/kconfig/merge_config.sh -m -O out "$BASE_CFG" "$TARGET_CFG"
-          else
-            make O=out ARCH=arm64 CC=clang LLVM=1 "${{ github.event.inputs.defconfig }}"
-          fi
+          ZIP="../artifacts/KernelSU-ice-${KVER}-$(date -u +%Y%m%d-%H%M).zip"
+          zip -r9 "$ZIP" . -x '*.git*' README.md '*placeholder'
+          ls -lh "$ZIP"
 
-          python3 - << 'EOF'
-          import os, re, subprocess
+      - name: Upload artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: kernelsu-ice-${{ env.KVER }}
+          path: artifacts/
+          if-no-files-found: error
+          retention-days: 30
 
-          guards = {
-              "CONFIG_ARCH_MEDIATEK",
-              "CONFIG_MACH_MT6761",
-              "CONFIG_SMP",
-              "CONFIG_CGROUPS",
-              "CONFIG_CGROUP_SCHED",
-              "CONFIG_FAIR_GROUP_SCHED",
-              "CONFIG_NO_HZ_COMMON",
-              "CONFIG_NO_HZ_IDLE",
-              "CONFIG_HIGH_RES_TIMERS",
-              "CONFIG_MTK_UNIFY_POWER",
-              "CONFIG_ENERGY_MODEL",
-              "CONFIG_MTK_EAS",
-              "CONFIG_MTK_SCHED_BOOST",
-              "CONFIG_SCHED_TUNE",
-              "CONFIG_UCLAMP_TASK",
-              "CONFIG_UCLAMP_TASK_GROUP",
-              "CONFIG_CPU_FREQ",
-              "CONFIG_CPU_FREQ_GOV_SCHEDUTIL",
-              "CONFIG_AUDIT",
-              "CONFIG_SECURITY",
-              "CONFIG_SECURITY_NETWORK",
-              "CONFIG_SECURITY_SELINUX",
-              "CONFIG_SECURITY_SELINUX_BOOTPARAM",
-              "CONFIG_SECURITY_SELINUX_DEVELOP",
-              "CONFIG_DEFAULT_SECURITY_SELINUX",
-          }
-
-          upower_dir = "drivers/misc/mediatek/base/power/include/upower_v2"
-          upower_hdr = os.path.join(upower_dir, "mtk_unified_power.h")
-          all_upower_cfgs = set()
-          chosen_upower_cfg = None
-
-          if os.path.isfile(upower_hdr):
-              avail = set(os.listdir(upower_dir))
-              with open(upower_hdr, "r", errors="ignore") as f:
-                  h_lines = f.readlines()
-              last_cfg = None
-              matches = []
-              for line in h_lines:
-                  if re.match(r"^\s*#\s*(?:else|endif)\b", line):
-                      last_cfg = None
-                  m_if = re.search(r"#\s*(?:ifdef|(?:el)?if\s+defined\s*\(?)\s*(CONFIG_[A-Z0-9_]+)", line)
-                  if m_if:
-                      last_cfg = m_if.group(1)
-                  m_inc = re.search(r'#include\s+"(mtk_unified_power_[^"]+\.h)"', line)
-                  if m_inc and last_cfg:
-                      all_upower_cfgs.add(last_cfg)
-                      if m_inc.group(1) in avail:
-                          matches.append((m_inc.group(1), last_cfg))
-
-              for pref in ("mt6761", "mt6765"):
-                  for inc_file, cfg in matches:
-                      if pref in inc_file:
-                          chosen_upower_cfg = cfg
-                          print(f"Memilih header tunggal upower_v2: {inc_file} -> {cfg}")
-                          break
-                  if chosen_upower_cfg:
-                      break
-              if not chosen_upower_cfg and matches:
-                  chosen_upower_cfg = matches[0][1]
-                  print(f"Memilih header fallback upower_v2: {matches[0][0]} -> {chosen_upower_cfg}")
-
-          targets = (
-              "perf_order_domains",
-              "struct perf_order_domain {",
-              "struct upower_tbl {",
-              "nohz_flags",
-              "NOHZ_BALANCE_KICK",
-              "cpu_util_freq",
-              "uclamp_st_restrict",
-              "uclamp_update_root_tg",
-          )
-
-          for root_dir in ("kernel", "include", "drivers"):
-              if not os.path.isdir(root_dir):
-                  continue
-              for dirpath, _, filenames in os.walk(root_dir):
-                  for fn in filenames:
-                      if not fn.endswith((".c", ".h")):
-                          continue
-                      path = os.path.join(dirpath, fn)
-                      try:
-                          with open(path, "r", errors="ignore") as f:
-                              lines = f.readlines()
-                      except Exception:
-                          continue
-                      for idx, line in enumerate(lines):
-                          if any(t in line for t in targets):
-                              start = max(0, idx - 40)
-                              block = "".join(lines[start:idx+1])
-                              for m in re.findall(r"CONFIG_[A-Z0-9_]+", block):
-                                  if not m.startswith("CONFIG_MACH_MT"):
-                                      guards.add(m)
-
-          if chosen_upower_cfg:
-              guards.add(chosen_upower_cfg)
-
-          deps_map = {}
-          for dirpath, _, filenames in os.walk("."):
-              if "/.git" in dirpath or "/out" in dirpath:
-                  continue
-              for fn in filenames:
-                  if not fn.startswith("Kconfig"):
-                      continue
-                  path = os.path.join(dirpath, fn)
-                  try:
-                      with open(path, "r", errors="ignore") as f:
-                          cur_cfg = None
-                          for raw in f:
-                              s = raw.strip()
-                              m_cfg = re.match(r"^(?:menu)?config\s+([A-Z0-9_]+)", s)
-                              if m_cfg:
-                                  cur_cfg = "CONFIG_" + m_cfg.group(1)
-                                  deps_map.setdefault(cur_cfg, set())
-                              elif cur_cfg and (s.startswith("depends on ") or s.startswith("select ")):
-                                  expr = s.split(" ", 2)[-1].split("||")[0]
-                                  expr = re.sub(r"!\s*[A-Z0-9_]+", "", expr)
-                                  for sym in re.findall(r"\b([A-Z0-9_]+)\b", expr):
-                                      if sym not in ("AND", "OR", "IF", "Y", "N", "M", "ON"):
-                                          deps_map[cur_cfg].add("CONFIG_" + sym)
-                  except Exception:
-                      continue
-
-          to_enable = set(guards)
-          for _ in range(6):
-              added = set()
-              for cfg in list(to_enable):
-                  for dep in deps_map.get(cfg, set()):
-                      if dep not in to_enable and not dep.startswith("CONFIG_MACH_MT"):
-                          added.add(dep)
-              to_enable |= added
-
-          for other_cfg in sorted(all_upower_cfgs):
-              if other_cfg != chosen_upower_cfg and other_cfg != "CONFIG_MACH_MT6761":
-                  to_enable.discard(other_cfg)
-                  subprocess.run(["./scripts/config", "--file", "out/.config", "--disable", other_cfg], check=False)
-
-          for cfg in sorted(to_enable):
-              subprocess.run(["./scripts/config", "--file", "out/.config", "--enable", cfg], check=False)
-
-          subprocess.run(["./scripts/config", "--file", "out/.config", "--set-str", "CONFIG_MTK_PLATFORM", "mt6761"], check=False)
-          EOF
-
-          make O=out ARCH=arm64 CC=clang LLVM=1 LLVM_IAS=1 olddefconfig
-
-          python3 - << 'EOF'
-          import os
-          sched_h = "kernel/sched/sched.h"
-          if os.path.isfile(sched_h):
-              with open(sched_h, "r", errors="ignore") as f:
-                  content = f.read()
-              if "extern unsigned long cpu_util_freq(int cpu);" not in content:
-                  idx = content.rfind("#endif")
-                  if idx != -1:
-                      patch = "\n#ifndef cpu_util_freq\nextern unsigned long cpu_util_freq(int cpu);\n#endif\n"
-                      content = content[:idx] + patch + content[idx:]
-                      with open(sched_h, "w") as f:
-                          f.write(content)
-                      print("Prototipe extern cpu_util_freq berhasil ditambahkan ke kernel/sched/sched.h")
-          EOF
-
-          echo "=== STATUS KCONFIG SETELAH olddefconfig ==="
-          grep -E "CONFIG_(ARCH_MEDIATEK|MACH_MT[0-9]+|MTK_PLATFORM|MTK_EAS|SCHED_TUNE|UCLAMP_TASK|CGROUP_SCHED|NO_HZ_COMMON|MTK_UNIFY_POWER|KSU)=" out/.config || true
-
-      - name: Compile Kernel
+      - name: Upload ke GitHub Releases
+        if: ${{ inputs.create_release }}
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          set -o pipefail
-          export ARCH=arm64
-          export SUBARCH=arm64
-          export KBUILD_BUILD_USER="malnarchy"
-          export KBUILD_BUILD_HOST="github-actions"
-          export PATH="$GITHUB_WORKSPACE/clang/bin:$PATH"
-
-          if ! make -j$(nproc --all) O=out \
-            ARCH=arm64 \
-            CC=clang \
-            LD=ld.lld \
-            AR=llvm-ar \
-            NM=llvm-nm \
-            OBJCOPY=llvm-objcopy \
-            OBJDUMP=llvm-objdump \
-            STRIP=llvm-strip \
-            LLVM=1 \
-            LLVM_IAS=1 \
-            security/selinux/flask.h
-            KCFLAGS="-Wno-error" \
-            CLANG_TRIPLE=aarch64-linux-gnu- \
-            CROSS_COMPILE=aarch64-linux-gnu- \
-            CROSS_COMPILE_ARM32=arm-linux-gnueabi- 2>&1 | tee build.log; then
-            echo "=== RETRY TANPA LLVM_IAS=1 ==="
-            if ! make -j$(nproc --all) O=out \
-              ARCH=arm64 \
-              CC=clang \
-              LD=ld.lld \
-              AR=llvm-ar \
-              NM=llvm-nm \
-              OBJCOPY=llvm-objcopy \
-              OBJDUMP=llvm-objdump \
-              STRIP=llvm-strip \
-              LLVM=1 \
-              security/selinux/flask.h
-              KCFLAGS="-Wno-error" \
-              CLANG_TRIPLE=aarch64-linux-gnu- \
-              CROSS_COMPILE=aarch64-linux-gnu- \
-              CROSS_COMPILE_ARM32=arm-linux-gnueabi- 2>&1 | tee -a build.log; then
-              echo "=== RINGKASAN BARIS ERROR ==="
-              grep -n -C 3 "error:" build.log | tail -n 35
-              exit 1
-            fi
-          fi
-
-          BOOT_IMG="out/arch/arm64/boot/${{ github.event.inputs.boot_image }}"
-          if [ ! -f "$BOOT_IMG" ]; then
-            echo "ERROR: File $BOOT_IMG tidak ditemukan! Daftar file di out/arch/arm64/boot/:"
-            ls -la out/arch/arm64/boot/
+          shopt -s nullglob
+          FILES=(artifacts/*.zip artifacts/Image*)
+          if [ "${#FILES[@]}" -eq 0 ]; then
+            echo "::error::Tidak ada file untuk dirilis"
             exit 1
           fi
+          TAG="ksu-ice-${KVER}-$(date -u +%Y%m%d-%H%M)"
+          gh release create "$TAG" "${FILES[@]}" \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "KernelSU ice ${KVER}" \
+            --notes "Kernel ${KVER} + KernelSU ${KSU_REF}. Sumber: ${KERNEL_REPO} (${KERNEL_BRANCH}), defconfig ${DEFCONFIG}."
 
-      - name: Packaging ke AnyKernel3 Zip
-        id: pack
+      - name: Ringkasan error
+        if: failure()
         run: |
-          git clone --depth=1 "${{ github.event.inputs.anykernel_repo }}" AnyKernel3
-          rm -rf AnyKernel3/.git
-
-          if [ "${{ github.event.inputs.anykernel_repo }}" = "https://github.com/osm0sis/AnyKernel3" ]; then
-            sed -i 's/do.devicecheck=1/do.devicecheck=0/g' AnyKernel3/anykernel.sh
-            sed -i 's|block=/dev/block/platform/omap/omap_hsmmc.0/by-name/boot;|block=auto;|g' AnyKernel3/anykernel.sh
-            sed -i 's/is_slot_device=0;/is_slot_device=auto;/g' AnyKernel3/anykernel.sh
+          if [ -f build.log ]; then
+            echo "=== 40 baris error terakhir dari build.log ==="
+            grep -nE 'error:|\*\*\* |undefined reference|No rule to make target' build.log | tail -n 40 || true
           fi
-
-          cp "out/arch/arm64/boot/${{ github.event.inputs.boot_image }}" AnyKernel3/
-          [ -f "out/arch/arm64/boot/dtbo.img" ] && cp "out/arch/arm64/boot/dtbo.img" AnyKernel3/
-
-          BUILD_DATE=$(TZ=Asia/Jakarta date +"%Y%m%d-%H%M")
-          ZIP_NAME="KernelSU-ice-${BUILD_DATE}.zip"
-
-          cd AnyKernel3
-          zip -r9 "../$ZIP_NAME" . -x "*.git*" "README.md" "*placeholder"
-          cd ..
-
-          echo "zip_name=$ZIP_NAME" >> "$GITHUB_OUTPUT"
-
-      - name: Upload Hasil Flashable Zip
-        uses: actions/upload-artifact@v4
-        with:
-          name: ${{ steps.pack.outputs.zip_name }}
-          path: ${{ steps.pack.outputs.zip_name }}
-          retention-days: 14
           
