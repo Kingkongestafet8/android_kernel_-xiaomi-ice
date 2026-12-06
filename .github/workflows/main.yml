@@ -67,25 +67,13 @@ jobs:
           tar -xzf clang.tar.gz -C "$GITHUB_WORKSPACE/clang"
           rm -f clang.tar.gz
 
-      - name: Integrasi KernelSU & Penyesuaian Defconfig
+      - name: Integrasi KernelSU
         run: |
-          echo "=== DAFTAR DEFCONFIG TERSEDIA ==="
-          find arch/arm64/configs -maxdepth 2 -type f | sort
-
           curl -LSs "https://raw.githubusercontent.com/tiann/KernelSU/${{ github.event.inputs.ksu_version }}/kernel/setup.sh" \
             | bash -s "${{ github.event.inputs.ksu_version }}"
 
           DEFCONFIG_PATH="arch/arm64/configs/${{ github.event.inputs.defconfig }}"
           echo "CONFIG_KSU=y" >> "$DEFCONFIG_PATH"
-          echo "CONFIG_ENERGY_MODEL=y" >> "$DEFCONFIG_PATH"
-
-          echo "=== CEK GUARD KCONFIG perf_order_domain ==="
-          grep -rn -B 12 "struct perf_order_domain {" kernel/sched/ include/linux/sched/ || true
-          GUARD_CFG=$(grep -rn -B 12 "struct perf_order_domain {" kernel/sched/ include/linux/sched/ | grep -oE "CONFIG_[A-Z0-9_]+" | tail -n 1 || true)
-          if [ -n "$GUARD_CFG" ]; then
-            echo "Mengaktifkan guard Kconfig: ${GUARD_CFG}=y"
-            echo "${GUARD_CFG}=y" >> "$DEFCONFIG_PATH"
-          fi
 
           if [ "${{ github.event.inputs.enable_kprobes }}" = "true" ]; then
             echo "CONFIG_KPROBES=y" >> "$DEFCONFIG_PATH"
@@ -93,6 +81,79 @@ jobs:
             echo "CONFIG_KPROBE_EVENTS=y" >> "$DEFCONFIG_PATH"
             echo "CONFIG_OVERLAY_FS=y" >> "$DEFCONFIG_PATH"
           fi
+
+      - name: Konfigurasi Defconfig & Aktifkan Guard Kconfig
+        run: |
+          export ARCH=arm64
+          export SUBARCH=arm64
+          make O=out ARCH=arm64 "${{ github.event.inputs.defconfig }}"
+
+          python3 - << 'EOF'
+          import os, re, subprocess
+
+          guards = set()
+          for root_dir in ("kernel", "include", "drivers"):
+              if not os.path.isdir(root_dir):
+                  continue
+              for dirpath, _, filenames in os.walk(root_dir):
+                  for fn in filenames:
+                      if not fn.endswith((".c", ".h")):
+                          continue
+                      path = os.path.join(dirpath, fn)
+                      try:
+                          with open(path, "r", errors="ignore") as f:
+                              lines = f.readlines()
+                      except Exception:
+                          continue
+                      for idx, line in enumerate(lines):
+                          if "perf_order_domains" in line or "struct perf_order_domain {" in line:
+                              start = max(0, idx - 40)
+                              block = "".join(lines[start:idx+1])
+                              for m in re.findall(r"CONFIG_[A-Z0-9_]+", block):
+                                  guards.add(m)
+
+          print("Guard Kconfig ditemukan:", sorted(guards))
+
+          deps_map = {}
+          for dirpath, _, filenames in os.walk("."):
+              if "/.git" in dirpath or "/out" in dirpath:
+                  continue
+              for fn in filenames:
+                  if not fn.startswith("Kconfig"):
+                      continue
+                  path = os.path.join(dirpath, fn)
+                  try:
+                      with open(path, "r", errors="ignore") as f:
+                          cur_cfg = None
+                          for raw in f:
+                              s = raw.strip()
+                              m_cfg = re.match(r"^(?:menu)?config\s+([A-Z0-9_]+)", s)
+                              if m_cfg:
+                                  cur_cfg = "CONFIG_" + m_cfg.group(1)
+                                  deps_map.setdefault(cur_cfg, set())
+                              elif cur_cfg and s.startswith("depends on "):
+                                  expr = s[len("depends on "):]
+                                  for sym in re.findall(r"\b([A-Z0-9_]+)\b", expr):
+                                      if sym not in ("AND", "OR", "IF", "Y", "N", "M"):
+                                          deps_map[cur_cfg].add("CONFIG_" + sym)
+                  except Exception:
+                      continue
+
+          to_enable = set(guards)
+          for _ in range(4):
+              added = set()
+              for cfg in list(to_enable):
+                  for dep in deps_map.get(cfg, set()):
+                      if dep not in to_enable:
+                          added.add(dep)
+              to_enable |= added
+
+          print("Mengaktifkan Kconfig + dependensi:", sorted(to_enable))
+          for cfg in sorted(to_enable):
+              subprocess.run(["./scripts/config", "--file", "out/.config", "--enable", cfg], check=False)
+          EOF
+
+          make O=out ARCH=arm64 olddefconfig
 
       - name: Compile Kernel
         run: |
@@ -102,9 +163,6 @@ jobs:
           export KBUILD_BUILD_USER="malnarchy"
           export KBUILD_BUILD_HOST="github-actions"
           export PATH="$GITHUB_WORKSPACE/clang/bin:$PATH"
-
-          make O=out ARCH=arm64 "${{ github.event.inputs.defconfig }}"
-          make O=out ARCH=arm64 olddefconfig
 
           if ! make -j$(nproc --all) O=out \
             ARCH=arm64 \
@@ -122,7 +180,9 @@ jobs:
             CROSS_COMPILE=aarch64-linux-gnu- \
             CROSS_COMPILE_ARM32=arm-linux-gnueabi- 2>&1 | tee build.log; then
             echo "=== RINGKASAN BARIS ERROR ==="
-            grep -n -C 3 "error:" build.log | tail -n 40
+            grep -n -C 3 "error:" build.log | tail -n 35
+            echo "=== KONTEKS DEKLARASI perf_order_domains ==="
+            grep -rn -B 15 -A 5 "perf_order_domains" kernel/ include/ drivers/ | head -n 35 || true
             exit 1
           fi
 
