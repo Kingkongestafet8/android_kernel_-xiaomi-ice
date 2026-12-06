@@ -40,8 +40,13 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             bc bison build-essential ccache cpio curl flex git \
-            kmod libelf-dev libssl-dev lld llvm python3 \
+            kmod libelf-dev libssl-dev libxml2 lld llvm python3 \
+            binutils-aarch64-linux-gnu binutils-arm-linux-gnueabi \
             device-tree-compiler unzip wget xz-utils zip
+          if [ ! -f /usr/lib/x86_64-linux-gnu/libxml2.so.2 ]; then
+            LIBXML=$(find /usr/lib/x86_64-linux-gnu -name "libxml2.so.*" | head -n 1)
+            [ -n "$LIBXML" ] && sudo ln -sf "$LIBXML" /usr/lib/x86_64-linux-gnu/libxml2.so.2
+          fi
 
       - name: Checkout Source Code Kernel
         uses: actions/checkout@v4
@@ -86,10 +91,17 @@ jobs:
           export PATH="$GITHUB_WORKSPACE/clang/bin:$PATH"
 
           make O=out ARCH=arm64 "${{ github.event.inputs.defconfig }}"
+          make O=out ARCH=arm64 olddefconfig
 
           make -j$(nproc --all) O=out \
             ARCH=arm64 \
             CC=clang \
+            LD=ld.lld \
+            AR=llvm-ar \
+            NM=llvm-nm \
+            OBJCOPY=llvm-objcopy \
+            OBJDUMP=llvm-objdump \
+            STRIP=llvm-strip \
             LLVM=1 \
             LLVM_IAS=1 \
             CLANG_TRIPLE=aarch64-linux-gnu- \
@@ -108,7 +120,6 @@ jobs:
           git clone --depth=1 "${{ github.event.inputs.anykernel_repo }}" AnyKernel3
           rm -rf AnyKernel3/.git
 
-          # Sesuaikan konfigurasi dasar jika menggunakan template bawaan osm0sis
           if [ "${{ github.event.inputs.anykernel_repo }}" = "https://github.com/osm0sis/AnyKernel3" ]; then
             sed -i 's/do.devicecheck=1/do.devicecheck=0/g' AnyKernel3/anykernel.sh
             sed -i 's|block=/dev/block/platform/omap/omap_hsmmc.0/by-name/boot;|block=auto;|g' AnyKernel3/anykernel.sh
