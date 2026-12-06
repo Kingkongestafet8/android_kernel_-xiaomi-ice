@@ -169,6 +169,13 @@ jobs:
               "CONFIG_UCLAMP_TASK_GROUP",
               "CONFIG_CPU_FREQ",
               "CONFIG_CPU_FREQ_GOV_SCHEDUTIL",
+              "CONFIG_AUDIT",
+              "CONFIG_SECURITY",
+              "CONFIG_SECURITY_NETWORK",
+              "CONFIG_SECURITY_SELINUX",
+              "CONFIG_SECURITY_SELINUX_BOOTPARAM",
+              "CONFIG_SECURITY_SELINUX_DEVELOP",
+              "CONFIG_DEFAULT_SECURITY_SELINUX",
           }
 
           upower_dir = "drivers/misc/mediatek/base/power/include/upower_v2"
@@ -343,6 +350,7 @@ jobs:
               OBJDUMP=llvm-objdump \
               STRIP=llvm-strip \
               LLVM=1 \
+              security/selinux/flask.h
               KCFLAGS="-Wno-error" \
               CLANG_TRIPLE=aarch64-linux-gnu- \
               CROSS_COMPILE=aarch64-linux-gnu- \
