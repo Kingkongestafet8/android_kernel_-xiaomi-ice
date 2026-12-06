@@ -94,12 +94,30 @@ jobs:
         run: |
           export ARCH=arm64
           export SUBARCH=arm64
+          echo "=== DAFTAR DEFCONFIG TERSEDIA ==="
+          find arch/arm64/configs -maxdepth 2 -type f | sort
+
           make O=out ARCH=arm64 "${{ github.event.inputs.defconfig }}"
 
           python3 - << 'EOF'
           import os, re, subprocess
 
-          guards = set()
+          guards = {
+              "CONFIG_NO_HZ_COMMON",
+              "CONFIG_NO_HZ_IDLE",
+              "CONFIG_HIGH_RES_TIMERS",
+              "CONFIG_MTK_UNIFY_POWER",
+              "CONFIG_ENERGY_MODEL",
+          }
+
+          targets = (
+              "perf_order_domains",
+              "struct perf_order_domain {",
+              "struct upower_tbl {",
+              "nohz_flags",
+              "NOHZ_BALANCE_KICK",
+          )
+
           for root_dir in ("kernel", "include", "drivers"):
               if not os.path.isdir(root_dir):
                   continue
@@ -114,13 +132,11 @@ jobs:
                       except Exception:
                           continue
                       for idx, line in enumerate(lines):
-                          if "perf_order_domains" in line or "struct perf_order_domain {" in line:
+                          if any(t in line for t in targets):
                               start = max(0, idx - 40)
                               block = "".join(lines[start:idx+1])
                               for m in re.findall(r"CONFIG_[A-Z0-9_]+", block):
                                   guards.add(m)
-
-          print("Guard Kconfig ditemukan:", sorted(guards))
 
           deps_map = {}
           for dirpath, _, filenames in os.walk("."):
@@ -140,7 +156,7 @@ jobs:
                                   cur_cfg = "CONFIG_" + m_cfg.group(1)
                                   deps_map.setdefault(cur_cfg, set())
                               elif cur_cfg and s.startswith("depends on "):
-                                  expr = s[len("depends on "):]
+                                  expr = s[len("depends on "):].split("||")[0]
                                   for sym in re.findall(r"\b([A-Z0-9_]+)\b", expr):
                                       if sym not in ("AND", "OR", "IF", "Y", "N", "M"):
                                           deps_map[cur_cfg].add("CONFIG_" + sym)
@@ -156,12 +172,13 @@ jobs:
                           added.add(dep)
               to_enable |= added
 
-          print("Mengaktifkan Kconfig + dependensi:", sorted(to_enable))
           for cfg in sorted(to_enable):
               subprocess.run(["./scripts/config", "--file", "out/.config", "--enable", cfg], check=False)
           EOF
 
           make O=out ARCH=arm64 olddefconfig
+          echo "=== STATUS KCONFIG UTAMA ==="
+          grep -E "CONFIG_(NO_HZ_COMMON|MTK_UNIFY_POWER|KSU)=" out/.config || true
 
       - name: Compile Kernel
         run: |
@@ -189,8 +206,6 @@ jobs:
             CROSS_COMPILE_ARM32=arm-linux-gnueabi- 2>&1 | tee build.log; then
             echo "=== RINGKASAN BARIS ERROR ==="
             grep -n -C 3 "error:" build.log | tail -n 35
-            echo "=== KONTEKS DEKLARASI perf_order_domains ==="
-            grep -rn -B 15 -A 5 "perf_order_domains" kernel/ include/ drivers/ | head -n 35 || true
             exit 1
           fi
 
