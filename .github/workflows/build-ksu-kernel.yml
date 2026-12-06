@@ -1,0 +1,175 @@
+# Build kernel Redmi A1 / POCO C50 (ice, MT6761) + KernelSU-Next -> zip AnyKernel3
+#
+# Cara pakai:
+#   1. Buat repo GitHub baru (boleh kosong), simpan file ini sebagai .github/workflows/build.yml
+#   2. Tab Actions -> "Build KernelSU-Next kernel (ice)" -> Run workflow
+#   3. Setelah selesai (sekitar 30-60 menit), download artifact "ice-KernelSU-Next-AnyKernel3"
+#   4. Flash zip-nya lewat custom recovery (TWRP/OrangeFox) atau Kernel Flasher
+#
+# Catatan: workflow ini disusun tanpa bisa dijalankan langsung, jadi belum teruji.
+# Kalau gagal, lihat log step yang merah atau artifact "build-debug" (build.log + .config).
+#
+# Troubleshooting singkat:
+#   - "Unsupported device" saat flash: zip memeriksa nama device (ice / snow). Cek
+#     `getprop ro.product.device`, lalu ubah baris device.nameX di step "Package AnyKernel3 zip".
+#   - Bootloop setelah flash: kemungkinan kprobe bermasalah di kernel ini -> pakai hook manual.
+#   - Wi-Fi / layar sentuh mati: step build mencetak jumlah modul .ko; kalau kernel memuat
+#     modul vendor, modul itu mungkin tidak cocok dengan kernel hasil build.
+#   - Selalu simpan boot.img stock + bootloader unlocked agar bisa pulih via fastboot.
+
+name: Build KernelSU-Next kernel (ice)
+
+on:
+  workflow_dispatch:
+    inputs:
+      kernel_repo:
+        description: "Repo source kernel"
+        required: true
+        default: "https://github.com/ansh-m14x/android_kernel_-xiaomi-ice-s-"
+      kernel_branch:
+        description: "Branch source kernel"
+        required: true
+        default: "main"
+      defconfig:
+        description: "Nama defconfig di arch/arm64/configs (kosong = auto-detect ice_defconfig)"
+        required: false
+        default: ""
+      ksu_ref:
+        description: "Branch/tag KernelSU-Next (legacy = jalur non-GKI)"
+        required: true
+        default: "legacy"
+      clang_version:
+        description: "Versi clang (dari apt Ubuntu 22.04)"
+        required: true
+        type: choice
+        default: "14"
+        options:
+          - "14"
+          - "12"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 150
+    defaults:
+      run:
+        shell: bash
+    env:
+      KERNEL_REPO: ${{ inputs.kernel_repo }}
+      KERNEL_BRANCH: ${{ inputs.kernel_branch }}
+      DEFCONFIG_IN: ${{ inputs.defconfig }}
+      KSU_REF: ${{ inputs.ksu_ref }}
+      CLANG_VER: ${{ inputs.clang_version }}
+    steps:
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            bc bison build-essential cpio curl flex git libelf-dev libssl-dev lz4 lzop \
+            python-is-python3 python3 rsync unzip xz-utils zip zstd \
+            "clang-$CLANG_VER" "lld-$CLANG_VER" "llvm-$CLANG_VER" \
+            gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi
+
+      - name: Clone kernel source
+        run: |
+          git clone --depth=1 --branch "$KERNEL_BRANCH" "$KERNEL_REPO" kernel
+          echo "Versi kernel: $(make -s -C kernel kernelversion)"
+
+      - name: Integrate KernelSU-Next
+        working-directory: kernel
+        run: |
+          curl -LSs "https://raw.githubusercontent.com/KernelSU-Next/KernelSU-Next/next/kernel/setup.sh" | bash -s "$KSU_REF"
+          test -e drivers/kernelsu
+          grep -n kernelsu drivers/Makefile drivers/Kconfig
+
+      - name: Configure and build
+        working-directory: kernel
+        run: |
+          kmake() {
+            make -j"$(nproc)" O=out ARCH=arm64 CC="clang-$CLANG_VER" \
+              CLANG_TRIPLE=aarch64-linux-gnu- CROSS_COMPILE=aarch64-linux-gnu- \
+              CROSS_COMPILE_ARM32=arm-linux-gnueabi- CROSS_COMPILE_COMPAT=arm-linux-gnueabi- "$@"
+          }
+
+          # --- cari defconfig ---
+          CFG=arch/arm64/configs
+          DEFCONFIG="$DEFCONFIG_IN"
+          if [ -z "$DEFCONFIG" ]; then
+            for c in ice_defconfig ice_user_defconfig; do
+              [ -f "$CFG/$c" ] && DEFCONFIG="$c" && break
+            done
+          fi
+          if [ -z "$DEFCONFIG" ]; then
+            DEFCONFIG=$(ls "$CFG" | grep -E '^ice.*_defconfig$' | grep -v debug | head -n1 || true)
+          fi
+          if [ -z "$DEFCONFIG" ] || [ ! -f "$CFG/$DEFCONFIG" ]; then
+            echo "::error::Defconfig tidak ditemukan di $CFG. Isi input 'defconfig'. Isi folder:"
+            ls "$CFG" | head -n 80
+            exit 1
+          fi
+          echo "Defconfig: $DEFCONFIG"
+
+          # --- aktifkan KernelSU-Next + kprobes ---
+          kmake "$DEFCONFIG"
+          ./scripts/config --file out/.config \
+            -e MODULES -e OVERLAY_FS -e KPROBES -e KPROBE_EVENTS -e KSU -e KSU_KPROBE_HOOKS
+          kmake olddefconfig
+          grep -E '^CONFIG_(MODULES|OVERLAY_FS|KPROBES|KPROBE_EVENTS|KSU|KSU_KPROBE_HOOKS)=' out/.config || true
+          for s in KPROBES KSU; do
+            grep -q "^CONFIG_$s=y" out/.config || {
+              echo "::error::CONFIG_$s tidak aktif setelah olddefconfig (ada dependensi yang belum terpenuhi)"
+              exit 1
+            }
+          done
+
+          # --- build ---
+          kmake Image.gz modules 2>&1 | tee "$GITHUB_WORKSPACE/build.log"
+
+          ls -lh out/arch/arm64/boot/Image.gz
+          grep -qi ksu out/System.map || { echo "::error::KernelSU tidak masuk ke kernel"; exit 1; }
+          echo "Modul .ko hasil build: $(find out -name '*.ko' | wc -l)"
+
+      - name: Package AnyKernel3 zip
+        run: |
+          KVER=$(make -s -C kernel kernelversion)
+          git clone --depth=1 https://github.com/osm0sis/AnyKernel3 AnyKernel3
+          cd AnyKernel3
+          rm -rf .git .github
+          cp ../kernel/out/arch/arm64/boot/Image.gz .
+
+          # Edit anykernel.sh (pola mencakup gaya lama huruf kecil dan gaya baru huruf besar)
+          cat > ../ak.sed <<EOF
+          s#^kernel\.string=.*#kernel.string=KernelSU-Next kernel for Redmi A1 / POCO C50 (ice), Linux ${KVER}#
+          s#^device\.name1=.*#device.name1=ice#
+          s#^device\.name2=.*#device.name2=snow#
+          s#^(device\.name[345])=.*#\1=#
+          s#^(BLOCK|block)=.*#\1=/dev/block/by-name/boot;#
+          s#^(IS_SLOT_DEVICE|is_slot_device)=.*#\1=auto;#
+          EOF
+          sed -i -E -f ../ak.sed anykernel.sh
+          grep -nE '^(kernel\.string|device\.name[1-5]|do\.devicecheck|BLOCK|block|IS_SLOT_DEVICE|is_slot_device)=' anykernel.sh
+          grep -qE '^(BLOCK|block)=/dev/block/by-name/boot;' anykernel.sh
+
+          mkdir -p "$GITHUB_WORKSPACE/out"
+          zip -r9 "$GITHUB_WORKSPACE/out/ice-KernelSU-Next-${KVER}-$(date +%Y%m%d).zip" * -x README.md '*placeholder'
+          ls -lh "$GITHUB_WORKSPACE/out"
+
+      - name: Upload zip
+        uses: actions/upload-artifact@v4
+        with:
+          name: ice-KernelSU-Next-AnyKernel3
+          path: out/*.zip
+          if-no-files-found: error
+
+      - name: Upload debug files
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-debug
+          path: |
+            build.log
+            kernel/out/.config
+          if-no-files-found: ignore
