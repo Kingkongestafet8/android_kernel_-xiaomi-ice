@@ -1,175 +1,319 @@
-# Build kernel Redmi A1 / POCO C50 (ice, MT6761) + KernelSU-Next -> zip AnyKernel3
-#
-# Cara pakai:
-#   1. Buat repo GitHub baru (boleh kosong), simpan file ini sebagai .github/workflows/build.yml
-#   2. Tab Actions -> "Build KernelSU-Next kernel (ice)" -> Run workflow
-#   3. Setelah selesai (sekitar 30-60 menit), download artifact "ice-KernelSU-Next-AnyKernel3"
-#   4. Flash zip-nya lewat custom recovery (TWRP/OrangeFox) atau Kernel Flasher
-#
-# Catatan: workflow ini disusun tanpa bisa dijalankan langsung, jadi belum teruji.
-# Kalau gagal, lihat log step yang merah atau artifact "build-debug" (build.log + .config).
-#
-# Troubleshooting singkat:
-#   - "Unsupported device" saat flash: zip memeriksa nama device (ice / snow). Cek
-#     `getprop ro.product.device`, lalu ubah baris device.nameX di step "Package AnyKernel3 zip".
-#   - Bootloop setelah flash: kemungkinan kprobe bermasalah di kernel ini -> pakai hook manual.
-#   - Wi-Fi / layar sentuh mati: step build mencetak jumlah modul .ko; kalau kernel memuat
-#     modul vendor, modul itu mungkin tidak cocok dengan kernel hasil build.
-#   - Selalu simpan boot.img stock + bootloader unlocked agar bisa pulih via fastboot.
-
-name: Build KernelSU-Next kernel (ice)
+name: Build KernelSU Next Xiaomi ice (4.19)
 
 on:
   workflow_dispatch:
     inputs:
       kernel_repo:
-        description: "Repo source kernel"
+        description: "URL repo source kernel"
         required: true
-        default: "https://github.com/ansh-m14x/android_kernel_-xiaomi-ice-s-"
+        default: "https://github.com/malnarchy/android_kernel_-xiaomi-ice-s-..git"
       kernel_branch:
         description: "Branch source kernel"
         required: true
         default: "main"
       defconfig:
-        description: "Nama defconfig di arch/arm64/configs (kosong = auto-detect ice_defconfig)"
+        description: "Nama defconfig (kosongkan atau biarkan untuk deteksi otomatis)"
+        required: false
+        default: "ice_defconfig"
+      ksu_repo:
+        description: "URL repo KernelSU Next"
+        required: true
+        default: "https://github.com/rifsxd/KernelSU-Next.git"
+      ksu_ref:
+        description: "Branch/tag KernelSU Next (contoh: next atau v1.0.5)"
+        required: true
+        default: "next"
+      clang_url:
+        description: "URL tarball Clang kustom (kosong = AOSP clang-r383902)"
         required: false
         default: ""
-      ksu_ref:
-        description: "Branch/tag KernelSU-Next (legacy = jalur non-GKI)"
-        required: true
-        default: "legacy"
-      clang_version:
-        description: "Versi clang (dari apt Ubuntu 22.04)"
-        required: true
-        type: choice
-        default: "14"
-        options:
-          - "14"
-          - "12"
-
-permissions:
-  contents: read
 
 jobs:
   build:
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     timeout-minutes: 150
     defaults:
       run:
         shell: bash
+
     env:
-      KERNEL_REPO: ${{ inputs.kernel_repo }}
-      KERNEL_BRANCH: ${{ inputs.kernel_branch }}
-      DEFCONFIG_IN: ${{ inputs.defconfig }}
-      KSU_REF: ${{ inputs.ksu_ref }}
-      CLANG_VER: ${{ inputs.clang_version }}
+      ARCH: arm64
+      SUBARCH: arm64
+      LLVM: "1"
+      LLVM_IAS: "1"
+      CLANG_TRIPLE: aarch64-linux-gnu-
+      CROSS_COMPILE: aarch64-linux-gnu-
+      CROSS_COMPILE_COMPAT: arm-linux-gnueabi-
+      KBUILD_BUILD_USER: builder
+      KBUILD_BUILD_HOST: github-actions
+
     steps:
-      - name: Install build dependencies
+      - name: Bersihkan Disk & Pasang Dependensi
         run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL || true
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            bc bison build-essential cpio curl flex git libelf-dev libssl-dev lz4 lzop \
-            python-is-python3 python3 rsync unzip xz-utils zip zstd \
-            "clang-$CLANG_VER" "lld-$CLANG_VER" "llvm-$CLANG_VER" \
+            bc bison build-essential ccache ca-certificates cpio curl flex git \
+            libelf-dev libncurses-dev libssl-dev lz4 python3 python-is-python3 \
+            u-boot-tools unzip xz-utils zip zstd \
             gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi
+          sudo ln -sf /usr/lib/x86_64-linux-gnu/libtinfo.so.6 /usr/lib/x86_64-linux-gnu/libtinfo.so.5
+          sudo ln -sf /usr/lib/x86_64-linux-gnu/libncurses.so.6 /usr/lib/x86_64-linux-gnu/libncurses.so.5
 
-      - name: Clone kernel source
+      - name: Siapkan Toolchain Clang
         run: |
-          git clone --depth=1 --branch "$KERNEL_BRANCH" "$KERNEL_REPO" kernel
-          echo "Versi kernel: $(make -s -C kernel kernelversion)"
+          mkdir -p "$HOME/clang"
+          URL="${{ inputs.clang_url }}"
+          if [ -z "$URL" ]; then
+            URL="https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/fcce3268397ce68ee36f9c52f3a55630897328b3/clang-r383902.tar.gz"
+          fi
+          curl -fL --retry 5 --retry-delay 10 "$URL" -o /tmp/clang.tgz
+          tar -xf /tmp/clang.tgz -C "$HOME/clang"
+          rm -f /tmp/clang.tgz
+          CLANG_BIN="$(dirname "$(find "$HOME/clang" \( -type f -o -type l \) -path '*/bin/clang' -print -quit)")"
+          echo "$CLANG_BIN" >> "$GITHUB_PATH"
+          "$CLANG_BIN/clang" --version | head -n 1
 
-      - name: Integrate KernelSU-Next
+      - name: Clone Source Kernel & Integrasi KernelSU Next
+        run: |
+          git clone --depth=1 --single-branch --branch "${{ inputs.kernel_branch }}" "${{ inputs.kernel_repo }}" kernel
+          cd kernel
+
+          # Fix duplicate symbol yylloc pada GCC host Ubuntu 24.04
+          sed -i 's/^YYLTYPE yylloc;/extern YYLTYPE yylloc;/g' \
+            scripts/dtc/dtc-lexer.l \
+            scripts/dtc/dtc-lexer.lex.c 2>/dev/null || true
+
+          # Integrasi KernelSU Next (nama folder wajib KernelSU-Next agar deteksi versi Makefile akurat)
+          if [ ! -e drivers/kernelsu ]; then
+            git clone "${{ inputs.ksu_repo }}" KernelSU-Next
+            git -C KernelSU-Next checkout "${{ inputs.ksu_ref }}"
+            echo "KernelSU Next: $(git -C KernelSU-Next describe --tags --always), commit count: $(git -C KernelSU-Next rev-list --count HEAD)"
+
+            ln -sfn ../KernelSU-Next/kernel drivers/kernelsu
+            grep -q 'kernelsu' drivers/Makefile || printf '\nobj-$(CONFIG_KSU) += kernelsu/\n' >> drivers/Makefile
+            grep -q 'drivers/kernelsu/Kconfig' drivers/Kconfig || sed -i '/^endmenu/i source "drivers/kernelsu/Kconfig"' drivers/Kconfig
+          fi
+          : > .scmversion
+
+      - name: Konfigurasi Kconfig & Guards
         working-directory: kernel
         run: |
-          curl -LSs "https://raw.githubusercontent.com/KernelSU-Next/KernelSU-Next/next/kernel/setup.sh" | bash -s "$KSU_REF"
-          test -e drivers/kernelsu
-          grep -n kernelsu drivers/Makefile drivers/Kconfig
+          CFG_DIR="arch/arm64/configs"
+          TARGET_CFG="${{ inputs.defconfig }}"
 
-      - name: Configure and build
-        working-directory: kernel
-        run: |
-          kmake() {
-            make -j"$(nproc)" O=out ARCH=arm64 CC="clang-$CLANG_VER" \
-              CLANG_TRIPLE=aarch64-linux-gnu- CROSS_COMPILE=aarch64-linux-gnu- \
-              CROSS_COMPILE_ARM32=arm-linux-gnueabi- CROSS_COMPILE_COMPAT=arm-linux-gnueabi- "$@"
-          }
+          # 1. Cek jika path/nama input ada langsung di arch/arm64/configs
+          if [ -z "$TARGET_CFG" ] || [ ! -f "$CFG_DIR/$TARGET_CFG" ]; then
+            echo "Mencari defconfig otomatis di $CFG_DIR dan build.config*..."
 
-          # --- cari defconfig ---
-          CFG=arch/arm64/configs
-          DEFCONFIG="$DEFCONFIG_IN"
-          if [ -z "$DEFCONFIG" ]; then
-            for c in ice_defconfig ice_user_defconfig; do
-              [ -f "$CFG/$c" ] && DEFCONFIG="$c" && break
-            done
+            # 2. Cari file dengan nama mengandung 'ice' di seluruh subfolder arch/arm64/configs
+            FOUND_CFG="$(cd "$CFG_DIR" && find . -type f -name '*defconfig*' | sed 's|^\./||' | sort | grep -Ei 'ice' | grep -vi 'debug' | head -n 1 || true)"
+
+            # 3. Jika tidak ada, baca variabel DEFCONFIG= dari build.config* di root kernel
+            if [ -z "$FOUND_CFG" ]; then
+              BC_CFG="$(grep -hE '^[[:space:]]*DEFCONFIG=' build.config* 2>/dev/null | head -n 1 | cut -d= -f2- | tr -d "\"' " || true)"
+              if [ -n "$BC_CFG" ] && [ -f "$CFG_DIR/$BC_CFG" ]; then
+                FOUND_CFG="$BC_CFG"
+              fi
+            fi
+
+            # 4. Jika masih kosong, cari defconfig base MT6761 (k61v1 / mgk_64)
+            if [ -z "$FOUND_CFG" ]; then
+              FOUND_CFG="$(cd "$CFG_DIR" && find . -type f -name '*defconfig*' | sed 's|^\./||' | sort | grep -Ei 'k61v1|mgk_64' | grep -vi 'debug' | head -n 1 || true)"
+            fi
+
+            TARGET_CFG="$FOUND_CFG"
           fi
-          if [ -z "$DEFCONFIG" ]; then
-            DEFCONFIG=$(ls "$CFG" | grep -E '^ice.*_defconfig$' | grep -v debug | head -n1 || true)
-          fi
-          if [ -z "$DEFCONFIG" ] || [ ! -f "$CFG/$DEFCONFIG" ]; then
-            echo "::error::Defconfig tidak ditemukan di $CFG. Isi input 'defconfig'. Isi folder:"
-            ls "$CFG" | head -n 80
+
+          if [ -z "$TARGET_CFG" ] || [ ! -f "$CFG_DIR/$TARGET_CFG" ]; then
+            echo "::error::Defconfig tidak ditemukan! Berikut semua file di $CFG_DIR:"
+            find "$CFG_DIR" -type f | sed "s|^$CFG_DIR/||" | sort
             exit 1
           fi
-          echo "Defconfig: $DEFCONFIG"
 
-          # --- aktifkan KernelSU-Next + kprobes ---
-          kmake "$DEFCONFIG"
+          echo "=== DEFCONFIG TERPILIH: $TARGET_CFG ==="
+
+          MAKE_FLAGS=(
+            O=out
+            ARCH=arm64
+            CC=clang
+            LD=ld.lld
+            AR=llvm-ar
+            NM=llvm-nm
+            OBJCOPY=llvm-objcopy
+            OBJDUMP=llvm-objdump
+            STRIP=llvm-strip
+            LLVM=1
+            LLVM_IAS=1
+            CROSS_COMPILE=aarch64-linux-gnu-
+            CROSS_COMPILE_COMPAT=arm-linux-gnueabi-
+          )
+
+          make "${MAKE_FLAGS[@]}" "$TARGET_CFG"
+
           ./scripts/config --file out/.config \
-            -e MODULES -e OVERLAY_FS -e KPROBES -e KPROBE_EVENTS -e KSU -e KSU_KPROBE_HOOKS
-          kmake olddefconfig
-          grep -E '^CONFIG_(MODULES|OVERLAY_FS|KPROBES|KPROBE_EVENTS|KSU|KSU_KPROBE_HOOKS)=' out/.config || true
-          for s in KPROBES KSU; do
-            grep -q "^CONFIG_$s=y" out/.config || {
-              echo "::error::CONFIG_$s tidak aktif setelah olddefconfig (ada dependensi yang belum terpenuhi)"
+            -e KSU \
+            -e KSU_KPROBES_HOOK \
+            -e OVERLAY_FS \
+            -e MODULES \
+            -e KALLSYMS \
+            -e KALLSYMS_ALL \
+            -e KPROBES \
+            -e FTRACE \
+            -e TRACING \
+            -e EVENT_TRACING \
+            -e PROBE_EVENTS \
+            -e KPROBE_EVENTS \
+            -e AUDIT \
+            -e SECURITY \
+            -e SECURITY_NETWORK \
+            -e SECURITY_SELINUX \
+            -e SECURITY_SELINUX_BOOTPARAM \
+            -e SECURITY_SELINUX_DEVELOP \
+            -e DEFAULT_SECURITY_SELINUX
+
+          make "${MAKE_FLAGS[@]}" olddefconfig
+
+          python3 - <<'PY'
+          from pathlib import Path
+
+          cfg_path = Path("out/.config")
+          lines = cfg_path.read_text().splitlines()
+
+          guards = {
+              "CONFIG_ARCH_MEDIATEK",
+              "CONFIG_MACH_MT6761",
+              "CONFIG_MTK_PLATFORM",
+              "CONFIG_MTK_EAS",
+              "CONFIG_SCHED_TUNE",
+              "CONFIG_UCLAMP_TASK",
+              "CONFIG_CGROUP_SCHED",
+              "CONFIG_NO_HZ_COMMON",
+              "CONFIG_MTK_UNIFY_POWER",
+              "CONFIG_KSU",
+              "CONFIG_OVERLAY_FS",
+              "CONFIG_KPROBES",
+              "CONFIG_KPROBE_EVENTS",
+              "CONFIG_AUDIT",
+              "CONFIG_SECURITY",
+              "CONFIG_SECURITY_NETWORK",
+              "CONFIG_SECURITY_SELINUX",
+              "CONFIG_SECURITY_SELINUX_BOOTPARAM",
+              "CONFIG_SECURITY_SELINUX_DEVELOP",
+              "CONFIG_DEFAULT_SECURITY_SELINUX",
+          }
+
+          active = set()
+          for line in lines:
+              if "=" in line and not line.startswith("#"):
+                  active.add(line.split("=", 1)[0])
+
+          missing = sorted(guards - active)
+          if missing:
+              print("WARNING - Config berikut tidak aktif setelah olddefconfig:")
+              for item in missing:
+                  print(f"  - {item}")
+          else:
+              print("Semua guarded config aktif.")
+          PY
+
+          echo "=== STATUS KCONFIG SETELAH olddefconfig ==="
+          grep -E "CONFIG_(ARCH_MEDIATEK|MACH_MT[0-9]+|MTK_PLATFORM|MTK_EAS|SCHED_TUNE|UCLAMP_TASK|CGROUP_SCHED|NO_HZ_COMMON|MTK_UNIFY_POWER|SECURITY|SECURITY_SELINUX|KPROBES|KPROBE_EVENTS|KSU|KSU_KPROBES_HOOK)=" out/.config || true
+
+          for req in CONFIG_KSU CONFIG_KPROBES CONFIG_KPROBE_EVENTS CONFIG_OVERLAY_FS CONFIG_SECURITY_SELINUX; do
+            if ! grep -q "^${req}=y" out/.config; then
+              echo "::error::${req} gagal aktif!"
               exit 1
-            }
+            fi
           done
 
-          # --- build ---
-          kmake Image.gz modules 2>&1 | tee "$GITHUB_WORKSPACE/build.log"
-
-          ls -lh out/arch/arm64/boot/Image.gz
-          grep -qi ksu out/System.map || { echo "::error::KernelSU tidak masuk ke kernel"; exit 1; }
-          echo "Modul .ko hasil build: $(find out -name '*.ko' | wc -l)"
-
-      - name: Package AnyKernel3 zip
+      - name: Build Kernel
+        working-directory: kernel
         run: |
-          KVER=$(make -s -C kernel kernelversion)
-          git clone --depth=1 https://github.com/osm0sis/AnyKernel3 AnyKernel3
-          cd AnyKernel3
-          rm -rf .git .github
-          cp ../kernel/out/arch/arm64/boot/Image.gz .
+          MAKE_FLAGS=(
+            O=out
+            ARCH=arm64
+            CC=clang
+            LD=ld.lld
+            AR=llvm-ar
+            NM=llvm-nm
+            OBJCOPY=llvm-objcopy
+            OBJDUMP=llvm-objdump
+            STRIP=llvm-strip
+            LLVM=1
+            LLVM_IAS=1
+            CROSS_COMPILE=aarch64-linux-gnu-
+            CROSS_COMPILE_COMPAT=arm-linux-gnueabi-
+          )
 
-          # Edit anykernel.sh (pola mencakup gaya lama huruf kecil dan gaya baru huruf besar)
-          cat > ../ak.sed <<EOF
-          s#^kernel\.string=.*#kernel.string=KernelSU-Next kernel for Redmi A1 / POCO C50 (ice), Linux ${KVER}#
-          s#^device\.name1=.*#device.name1=ice#
-          s#^device\.name2=.*#device.name2=snow#
-          s#^(device\.name[345])=.*#\1=#
-          s#^(BLOCK|block)=.*#\1=/dev/block/by-name/boot;#
-          s#^(IS_SLOT_DEVICE|is_slot_device)=.*#\1=auto;#
+          # Generate flask.h lebih dulu sebelum kompilasi paralel KernelSU Next
+          make "${MAKE_FLAGS[@]}" security/selinux/flask.h
+
+          make -j$(nproc --all) "${MAKE_FLAGS[@]}" 2>&1 | tee "$GITHUB_WORKSPACE/build.log"
+
+      - name: Bungkus AnyKernel3 ZIP
+        run: |
+          BOOT_DIR="kernel/out/arch/arm64/boot"
+          KERNEL_IMG=""
+          for f in Image.gz-dtb Image.gz Image; do
+            if [ -f "$BOOT_DIR/$f" ]; then
+              KERNEL_IMG="$BOOT_DIR/$f"
+              break
+            fi
+          done
+
+          if [ -z "$KERNEL_IMG" ]; then
+            echo "::error::Hasil build Image tidak ditemukan di $BOOT_DIR"
+            exit 1
+          fi
+
+          git clone --depth=1 https://github.com/osm0sis/AnyKernel3.git AnyKernel3
+          rm -rf AnyKernel3/.git AnyKernel3/.github
+          cp "$KERNEL_IMG" AnyKernel3/
+
+          cat > AnyKernel3/anykernel.sh <<'EOF'
+          ### AnyKernel3 Ramdisk Mod Script
+          properties() { '
+          kernel.string=KernelSU-Next-ice
+          do.devicecheck=1
+          do.modules=0
+          do.systemless=0
+          do.cleanup=1
+          do.cleanuponabort=0
+          device.name1=ice
+          device.name2=a1
+          supported.versions=
+          supported.patchlevels=
+          supported.vendorpatchlevels=
+          '; }
+
+          boot_attributes() {
+          set_perm_recursive 0 0 755 644 $RAMDISK/*;
+          set_perm_recursive 0 0 750 750 $RAMDISK/init* $RAMDISK/sbin;
+          }
+
+          BLOCK=boot;
+          IS_SLOT_DEVICE=auto;
+          RAMDISK_COMPRESSION=auto;
+          PATCH_VBMETA_FLAG=auto;
+
+          . tools/ak3-core.sh;
+
+          dump_boot;
+          write_boot;
           EOF
-          sed -i -E -f ../ak.sed anykernel.sh
-          grep -nE '^(kernel\.string|device\.name[1-5]|do\.devicecheck|BLOCK|block|IS_SLOT_DEVICE|is_slot_device)=' anykernel.sh
-          grep -qE '^(BLOCK|block)=/dev/block/by-name/boot;' anykernel.sh
 
-          mkdir -p "$GITHUB_WORKSPACE/out"
-          zip -r9 "$GITHUB_WORKSPACE/out/ice-KernelSU-Next-${KVER}-$(date +%Y%m%d).zip" * -x README.md '*placeholder'
-          ls -lh "$GITHUB_WORKSPACE/out"
+          mkdir -p out_artifacts
+          ZIP_NAME="KernelSU-Next-ice-${{ inputs.ksu_ref }}-$(date -u +%Y%m%d-%H%M).zip"
+          (cd AnyKernel3 && zip -r9 "../out_artifacts/$ZIP_NAME" . -x README.md '*placeholder')
+          cp "$KERNEL_IMG" out_artifacts/
+          cp kernel/out/.config out_artifacts/defconfig_final
+          cp build.log out_artifacts/
 
-      - name: Upload zip
+      - name: Upload Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: ice-KernelSU-Next-AnyKernel3
-          path: out/*.zip
-          if-no-files-found: error
-
-      - name: Upload debug files
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: build-debug
-          path: |
-            build.log
-            kernel/out/.config
-          if-no-files-found: ignore
+          name: KernelSU-Next-ice-${{ inputs.ksu_ref }}
+          path: out_artifacts/
+          retention-days: 14
+          
