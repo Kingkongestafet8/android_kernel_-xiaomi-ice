@@ -94,21 +94,41 @@ jobs:
         run: |
           export ARCH=arm64
           export SUBARCH=arm64
-          echo "=== DAFTAR DEFCONFIG TERSEDIA ==="
-          find arch/arm64/configs -maxdepth 2 -type f | sort
-
           make O=out ARCH=arm64 "${{ github.event.inputs.defconfig }}"
 
           python3 - << 'EOF'
           import os, re, subprocess
 
           guards = {
+              "CONFIG_ARCH_MEDIATEK",
+              "CONFIG_MACH_MT6761",
               "CONFIG_NO_HZ_COMMON",
               "CONFIG_NO_HZ_IDLE",
               "CONFIG_HIGH_RES_TIMERS",
               "CONFIG_MTK_UNIFY_POWER",
               "CONFIG_ENERGY_MODEL",
           }
+
+          upower_dir = "drivers/misc/mediatek/base/power/include/upower_v2"
+          upower_hdr = os.path.join(upower_dir, "mtk_unified_power.h")
+          if os.path.isfile(upower_hdr):
+              print("=== ISI DIREKTORI upower_v2 ===")
+              print(sorted(os.listdir(upower_dir)))
+              with open(upower_hdr, "r", errors="ignore") as f:
+                  h_lines = f.readlines()
+              last_cfg = None
+              for line in h_lines:
+                  if re.match(r"^\s*#\s*(?:else|endif)\b", line):
+                      last_cfg = None
+                  m_if = re.search(r"#\s*(?:ifdef|(?:el)?if\s+defined\s*\(?)\s*(CONFIG_[A-Z0-9_]+)", line)
+                  if m_if:
+                      last_cfg = m_if.group(1)
+                  m_inc = re.search(r'#include\s+"(mtk_unified_power_[^"]+\.h)"', line)
+                  if m_inc and last_cfg:
+                      inc_file = m_inc.group(1)
+                      if os.path.isfile(os.path.join(upower_dir, inc_file)):
+                          print(f"Header cocok: {inc_file} -> {last_cfg}")
+                          guards.add(last_cfg)
 
           targets = (
               "perf_order_domains",
@@ -178,7 +198,7 @@ jobs:
 
           make O=out ARCH=arm64 olddefconfig
           echo "=== STATUS KCONFIG UTAMA ==="
-          grep -E "CONFIG_(NO_HZ_COMMON|MTK_UNIFY_POWER|KSU)=" out/.config || true
+          grep -E "CONFIG_(MACH_MT6761|NO_HZ_COMMON|MTK_UNIFY_POWER|KSU)=" out/.config || true
 
       - name: Compile Kernel
         run: |
