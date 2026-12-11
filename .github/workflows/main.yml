@@ -7,7 +7,7 @@ jobs:
   Build-Kernel:
     strategy:
       fail-fast: false
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-22.04
     permissions:
       contents: read
 
@@ -18,7 +18,6 @@ jobs:
       - name: Build Kernel
         uses: malnarchy/kernel_build_action@copilot/arm32-compiler-selection
         env:
-          LLVM_IAS: "1"
           KCFLAGS: "-Wno-error=strict-prototypes -gdwarf-4"
         with:
           kernel-url: https://github.com/malnarchy/android_kernel_-xiaomi-ice.git
