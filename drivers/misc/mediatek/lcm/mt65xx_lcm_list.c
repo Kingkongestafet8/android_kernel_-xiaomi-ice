@@ -6,6 +6,8 @@
 
 #include "mt65xx_lcm_list.h"
 #include <lcm_drv.h>
+#include <linux/compiler.h>
+#include <linux/types.h>
 #ifdef BUILD_LK
 #include <platform/disp_drv_platform.h>
 #else
@@ -13,6 +15,11 @@
 /* #include <mach/mt_gpio.h> */
 #endif
 enum LCM_DSI_MODE_CON lcm_dsi_mode;
+
+void __weak set_lcd_reset_gpio_keep_high(bool en)
+{
+	(void)en;
+}
 
 /* used to identify float ID PIN status */
 #define LCD_HW_ID_STATUS_LOW      0
