@@ -22,7 +22,7 @@ jobs:
         with:
           kernel-url: https://github.com/malnarchy/android_kernel_-xiaomi-ice.git
           kernel-dir: 
-          kernel-branch: main
+          kernel-branch: copilot/kernelsu-ice-build
           config: ice_defconfig
           arch: arm
           ksu: true

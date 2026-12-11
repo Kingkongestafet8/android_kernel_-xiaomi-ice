@@ -9,6 +9,9 @@ outdir="$(pwd)"
 tarfile=$1
 cpio_dir=$outdir/$tarfile.tmp
 cpio=$KBUILD_SRC/tools/build/cpio
+if [ ! -x "$cpio" ]; then
+	cpio=$(command -v cpio)
+fi
 
 dir_list="
 include/
