@@ -12,17 +12,21 @@ jobs:
       contents: read
 
     steps:
+      - name: Install ARM32 toolchain
+        run: sudo apt-get update && sudo apt-get install --no-install-recommends -y clang gcc-arm-linux-gnueabihf
+
       - name: Build Kernel
         uses: malnarchy/kernel_build_action@copilot/arm32-compiler-selection
+        env:
+          LLVM_IAS: "1"
+          KCFLAGS: "-Wno-error=strict-prototypes -gdwarf-4"
         with:
           kernel-url: https://github.com/malnarchy/android_kernel_-xiaomi-ice.git
           kernel-dir: 
           kernel-branch: main
           config: ice_defconfig
           arch: arm
-          aosp-gcc: true
           ksu: true
           ksu-version: main
-          android-version: 12
           disable-lto: true
           anykernel3: true
