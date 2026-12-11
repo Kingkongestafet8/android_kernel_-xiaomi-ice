@@ -22,6 +22,8 @@ jobs:
           arch: arm
           aosp-gcc: false
           aosp-clang: false
+          other-gcc64-url: https://android.googlesource.com/platform/prebuilts/gcc/linux-x86/arm/arm-linux-androideabi-4.9
+          other-gcc64-branch: android12-release
           other-gcc32-url: https://android.googlesource.com/platform/prebuilts/gcc/linux-x86/arm/arm-linux-androideabi-4.9
           other-gcc32-branch: android12-release
           ksu: true
