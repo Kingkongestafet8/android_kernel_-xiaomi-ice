@@ -12,6 +12,9 @@ jobs:
       contents: read
 
     steps:
+      - name: Install ARM32 toolchain
+        run: sudo apt-get update && sudo apt-get install --no-install-recommends -y clang gcc-arm-linux-gnueabihf
+
       - name: Build Kernel
         uses: malnarchy/kernel_build_action@main
         with:
@@ -20,12 +23,6 @@ jobs:
           kernel-branch: main
           config: ice_defconfig
           arch: arm
-          aosp-gcc: false
-          aosp-clang: false
-          other-gcc64-url: https://android.googlesource.com/platform/prebuilts/gcc/linux-x86/arm/arm-linux-androideabi-4.9
-          other-gcc64-branch: android12-release
-          other-gcc32-url: https://android.googlesource.com/platform/prebuilts/gcc/linux-x86/arm/arm-linux-androideabi-4.9
-          other-gcc32-branch: android12-release
           ksu: true
           ksu-version: main
           disable-lto: true
