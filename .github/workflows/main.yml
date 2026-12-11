@@ -20,10 +20,11 @@ jobs:
           kernel-branch: main
           config: ice_defconfig
           arch: arm
-          aosp-gcc: true
+          aosp-gcc: false
           aosp-clang: false
+          other-gcc32-url: https://android.googlesource.com/platform/prebuilts/gcc/linux-x86/arm/arm-linux-androideabi-4.9
+          other-gcc32-branch: android12-release
           ksu: true
           ksu-version: main
-          android-version: 12
           disable-lto: true
           anykernel3: true
