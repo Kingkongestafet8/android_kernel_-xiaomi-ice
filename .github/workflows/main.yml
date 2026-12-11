@@ -25,6 +25,7 @@ jobs:
           kernel-branch: copilot/kernelsu-ice-build
           config: k61v1_64_bsp_defconfig
           arch: arm64
+          merge-configs: '["arch/arm64/configs/ice_arm64.config"]'
           ksu: true
           ksu-version: v0.9.5
           disable-lto: true
