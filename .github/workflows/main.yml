@@ -12,21 +12,21 @@ jobs:
       contents: read
 
     steps:
-      - name: Install ARM64 toolchain
-        run: sudo apt-get update && sudo apt-get install --no-install-recommends -y clang gcc-aarch64-linux-gnu
-
       - name: Build Kernel
         uses: malnarchy/kernel_build_action@copilot/arm32-compiler-selection
         env:
           KCFLAGS: "-Wno-error=strict-prototypes -Wno-error=unused-but-set-variable -gdwarf-4"
         with:
-          kernel-url: https://github.com/malnarchy/android_kernel_-xiaomi-ice.git
-          kernel-dir: 
-          kernel-branch: copilot/kernelsu-ice-build
-          config: k61v1_64_bsp_defconfig
-          arch: arm64
+          kernel-url: https://github.com/Kingkongestafet8/android_kernel_-xiaomi-ice.git
+          kernel-dir: kernel
+          kernel-branch: BakaSu
+          config: ice_defconfig
+          arch: arm
           ksu: true
-          ksu-version: v0.9.5
+          ksu-other: true
+          ksu-url: https://github.com/Baka-SU/BakaSU.git
+          ksu-version: main
+          merge-configs: '["arch/arm/configs/ice_bakasu.config"]'
           disable-lto: true
           anykernel3: true
           anykernel3-device: ice
