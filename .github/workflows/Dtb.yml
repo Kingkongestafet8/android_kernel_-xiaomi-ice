@@ -5,7 +5,8 @@ on:
 
 jobs:
   build-dtb:
-    runs-on: ubuntu-20.04
+    runs-on: ubuntu-latest
+    
     steps:
       - name: Checkout Kernel Source
         uses: actions/checkout@v4
