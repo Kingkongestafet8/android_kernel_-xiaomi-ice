@@ -31,6 +31,7 @@ jobs:
 
       - name: Collect Generated DTBs
         run: |
+          sed -i '/kernelsu/d' drivers/Kconfig
           mkdir -p dtb_output
           find out/arch/arm/boot/dts -name "*.dtb" -exec cp -v {} dtb_output/ \;
           echo "=== Hasil file .dtb ==="
