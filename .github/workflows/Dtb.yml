@@ -6,44 +6,44 @@ on:
 jobs:
   build-dtb:
     runs-on: ubuntu-latest
-    
     steps:
       - name: Checkout Kernel Source
         uses: actions/checkout@v4
-        with:
-          depth: 1
 
       - name: Install Toolchain & Dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y gcc-arm-linux-gnueabihf device-tree-compiler bc bison flex libssl-dev make
 
-      - name: List Available DTS Files
+      - name: List MTK & Xiaomi DTS Files
         run: |
-          echo "=== Daftar file .dts di arch/arm/boot/dts ==="
-          find arch/arm/boot/dts -name "*.dts" | sort
+          echo "=== Daftar DTS MediaTek / Ice ==="
+          find . -path "*/arch/arm/boot/dts/*" \( -name "*mt6761*" -o -name "*ice*" -o -name "*mediatek*" \) | sort
 
       - name: Configure and Build DTBs
         run: |
-          # Hapus semua baris yang memanggil kernelsu di seluruh file Kconfig (termasuk subfolder)
+          # Hapus referensi kernelsu yang hilang di seluruh Kconfig
           find . -name "Kconfig*" -exec sed -i '/kernelsu/Id' {} +
 
-          # Cek apakah Makefile ada di root atau di subfolder kernel/
-          if [ -f kernel/Makefile ]; then
-            KDIR="kernel"
-          else
-            KDIR="."
+          # Cari direktori kernel yang benar-benar memiliki ice_defconfig
+          DEFCONFIG_PATH=$(find . -path "*/arch/arm/configs/ice_defconfig" | head -n 1)
+          if [ -z "$DEFCONFIG_PATH" ]; then
+            echo "Error: ice_defconfig tidak ditemukan di repositori!"
+            exit 1
           fi
+
+          # Ambil root direktori kernel (3 tingkat di atas arch/arm/configs)
+          KDIR=$(dirname "$(dirname "$(dirname "$(dirname "$DEFCONFIG_PATH")")")")
+          echo "Menggunakan KDIR: $KDIR"
 
           mkdir -p out
           make -C "$KDIR" O="$(pwd)/out" ARCH=arm CROSS_COMPILE=arm-linux-gnueabihf- ice_defconfig
           make -j$(nproc) -C "$KDIR" O="$(pwd)/out" ARCH=arm CROSS_COMPILE=arm-linux-gnueabihf- dtbs
 
-
       - name: Collect Generated DTBs
         run: |
           mkdir -p dtb_output
-          find out/arch/arm/boot/dts -name "*.dtb" -exec cp -v {} dtb_output/ \;
+          find out -name "*.dtb" -exec cp -v {} dtb_output/ \;
           echo "=== Hasil file .dtb ==="
           ls -lh dtb_output/
 
@@ -53,4 +53,3 @@ jobs:
           name: compiled-dtbs-ice
           path: dtb_output/*.dtb
           if-no-files-found: warn
-          
