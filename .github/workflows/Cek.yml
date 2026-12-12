@@ -41,31 +41,27 @@ jobs:
           anykernel3: true
           anykernel3-device: ice
 
-      - name: Replace raw Image with ARM zImage and repack ZIP
+      - name: Repack AnyKernel3 with zImage-dtb and DTB
         run: |
-          if [ -s kernel/out/arch/arm/boot/zImage-dtb ]; then
-            KERNEL_IMG="kernel/out/arch/arm/boot/zImage-dtb"
-          elif [ -s kernel/out/arch/arm/boot/zImage ]; then
-            KERNEL_IMG="kernel/out/arch/arm/boot/zImage"
-          else
-            echo "Error: zImage atau zImage-dtb tidak ditemukan!"
+          rm -rf ak3_repack && mkdir -p ak3_repack
+          cp -r AnyKernel3/* ak3_repack/
+          rm -f ak3_repack/Image ak3_repack/Image.gz ak3_repack/Image.gz-dtb ak3_repack/zImage ak3_repack/zImage-dtb ak3_repack/dtb
+
+          # Cari mt6761.dtb dari folder arch/arm/boot di repo
+          DTB_SRC=$(find . -path "*/arch/arm/boot/mt6761.dtb" | head -n 1)
+
+          if [ ! -s "$DTB_SRC" ]; then
+            echo "Error: mt6761.dtb tidak ditemukan di arch/arm/boot!"
             exit 1
           fi
 
-          mkdir -p ak3_repack
-          unzip -q AnyKernel3-flasher.zip -d ak3_repack || true
-          # Jika artifact sudah berupa folder, gunakan langsung; jika zip, ekstrak
-          if [ -d AnyKernel3 ]; then
-            rm -rf ak3_repack/*
-            cp -r AnyKernel3/* ak3_repack/
-          fi
+          # Gabungkan zImage hasil build + mt6761.dtb menjadi zImage-dtb
+          cat kernel/out/arch/arm/boot/zImage "$DTB_SRC" > ak3_repack/zImage-dtb
+          cp "$DTB_SRC" ak3_repack/dtb
 
-          rm -f ak3_repack/Image ak3_repack/Image.gz ak3_repack/Image.gz-dtb
-          cp "$KERNEL_IMG" ak3_repack/zImage
-
+          ls -lh ak3_repack/
           cd ak3_repack
-          zip -r9 ../AnyKernel3-RedmiA1-32bit.zip * -x .git README.md *placeholder
-
+          zip -r9 ../AnyKernel3-RedmiA1-ice-32bit.zip * -x .git README.md *placeholder
 
       - name: Publish corrected AnyKernel3 artifact
         uses: actions/upload-artifact@v4
