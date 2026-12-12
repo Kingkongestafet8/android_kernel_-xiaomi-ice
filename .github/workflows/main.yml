@@ -40,3 +40,24 @@ jobs:
           disable-lto: true
           anykernel3: true
           anykernel3-device: ice
+
+      - name: Replace raw Image with ARM zImage
+        run: |
+          test -s kernel/out/arch/arm/boot/zImage
+          python3 - <<'PY'
+          from pathlib import Path
+          image = Path("kernel/out/arch/arm/boot/zImage").read_bytes()
+          if len(image) < 0x28 or image[0x24:0x28] != bytes.fromhex("18286f01"):
+              raise SystemExit("Built ARM kernel is not a valid zImage")
+          PY
+          rm -f build/Image build/Image.*
+          cp kernel/out/arch/arm/boot/zImage build/zImage
+          test ! -e build/Image
+
+      - name: Publish corrected AnyKernel3 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Anykernel3-flasher
+          path: build/
+          if-no-files-found: error
+          overwrite: true
