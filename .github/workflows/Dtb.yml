@@ -22,15 +22,24 @@ jobs:
 
       - name: Configure and Build DTBs
         run: |
-          # Hapus referensi kernelsu yang hilang di seluruh Kconfig
           find . -name "Kconfig*" -exec sed -i '/kernelsu/Id' {} +
 
-          # Cari direktori kernel yang benar-benar memiliki ice_defconfig
           DEFCONFIG_PATH=$(find . -path "*/arch/arm/configs/ice_defconfig" | head -n 1)
-          if [ -z "$DEFCONFIG_PATH" ]; then
-            echo "Error: ice_defconfig tidak ditemukan di repositori!"
-            exit 1
-          fi
+          KDIR=$(dirname "$(dirname "$(dirname "$(dirname "$DEFCONFIG_PATH")")")")
+
+          mkdir -p out dtb_output
+          make -C "$KDIR" O="$(pwd)/out" ARCH=arm CROSS_COMPILE=arm-linux-gnueabihf- ice_defconfig
+          make -C "$KDIR" O="$(pwd)/out" ARCH=arm CROSS_COMPILE=arm-linux-gnueabihf- scripts
+
+          # Cari dan kompilasi langsung setiap file .dts mt6761 / ice menggunakan preprocessor C + dtc
+          for dts in $(find "$KDIR/arch/arm/boot/dts" -type f \( -name "*mt6761*.dts" -o -name "*ice*.dts" \)); do
+            base=$(basename "$dts" .dts)
+            echo "Compiling $dts -> ${base}.dtb"
+            cpp -nostdinc -I "$KDIR/include" -I "$KDIR/arch/arm/boot/dts" -I "$KDIR/arch/arm/boot/dts/include" -undef -x assembler-with-cpp "$dts" "out/${base}.dts.preprocessed"
+            dtc -I dts -O dtb -p 0x1000 -o "dtb_output/${base}.dtb" "out/${base}.dts.preprocessed"
+          done
+
+          ls -lh dtb_output/
 
           # Ambil root direktori kernel (3 tingkat di atas arch/arm/configs)
           KDIR=$(dirname "$(dirname "$(dirname "$(dirname "$DEFCONFIG_PATH")")")")
