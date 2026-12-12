@@ -12,20 +12,23 @@ jobs:
       contents: read
 
     steps:
+      - name: Checkout kernel source
+        uses: actions/checkout@v4
+
+      - name: Set up BakaSU
+        run: |
+          curl -fsSL https://raw.githubusercontent.com/Baka-SU/BakaSU/main/kernel/setup.sh -o "$RUNNER_TEMP/bakasu-setup.sh"
+          bash "$RUNNER_TEMP/bakasu-setup.sh" main
+
       - name: Build Kernel
         uses: malnarchy/kernel_build_action@copilot/arm32-compiler-selection
         env:
           KCFLAGS: "-Wno-error=strict-prototypes -Wno-error=unused-but-set-variable -gdwarf-4"
         with:
-          kernel-url: https://github.com/Kingkongestafet8/android_kernel_-xiaomi-ice.git
-          kernel-dir: kernel
-          kernel-branch: BakaSu
+          kernel-url: ./
           config: ice_defconfig
           arch: arm
-          ksu: true
-          ksu-other: true
-          ksu-url: https://github.com/Baka-SU/BakaSU.git
-          ksu-version: main
+          ksu: false
           merge-configs: '["arch/arm/configs/ice_bakasu.config"]'
           disable-lto: true
           anykernel3: true
