@@ -1,8 +1,8 @@
 diff --git a/kernel/compat/kernel_compat.h b/kernel/compat/kernel_compat.h
-index 0000000..0000000 100644
+index f08aee61..cfa7edda 100644
 --- a/kernel/compat/kernel_compat.h
 +++ b/kernel/compat/kernel_compat.h
-@@ -141,7 +141,11 @@
+@@ -141,7 +141,11 @@ static_assert(1 == 0, "Unsupported architecture!");
  #define __ksyscall_exp(func, arg) __ksyscall_concat(func, arg)
  #define ksyscall(...) __ksyscall_exp(ksyscall_, __ksyscall_count_args(__VA_ARGS__))(__VA_ARGS__)
  
@@ -14,3 +14,15 @@ index 0000000..0000000 100644
  #define ksu_sys_umount(mnt, flags) ({ ksyscall(umount, (char __user *)mnt, flags); })
  
  /*
+diff --git a/kernel/tools/code_generation/preinit_runner/preinit_runner.mk b/kernel/tools/code_generation/preinit_runner/preinit_runner.mk
+index 42b032e6..586481f4 100644
+--- a/kernel/tools/code_generation/preinit_runner/preinit_runner.mk
++++ b/kernel/tools/code_generation/preinit_runner/preinit_runner.mk
+@@ -22,6 +22,7 @@ KSU_RUNNER_SRC := $(KSU_SRC)/preinit/runner
+ KSU_RUNNER_TARGET_FLAGS := $(if $(strip $(CLANG_FLAGS)),$(CLANG_FLAGS), \
+ 	$(filter --target=% --prefix=% --gcc-toolchain=% --sysroot=%, \
+ 		$(KBUILD_CPPFLAGS) $(KBUILD_CFLAGS)))
++KSU_RUNNER_TARGET_FLAGS += $(filter -march=% -mcpu=% -marm -mthumb, $(KBUILD_CFLAGS))
+ 
+ KSU_RUNNER_CFLAGS := $(KSU_RUNNER_TARGET_FLAGS) -std=gnu11 -Os -Wall \
+ 	-nostdinc -isystem $(shell $(CC) -print-file-name=include) \
