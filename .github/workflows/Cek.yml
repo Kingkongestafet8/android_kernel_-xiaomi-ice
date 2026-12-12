@@ -1,0 +1,22 @@
+- name: Verify final kernel configuration
+  working-directory: kernel
+  run: |
+    set -e
+
+    CONFIG="out/.config"
+
+    if [ ! -f "$CONFIG" ]; then
+      echo "ERROR: .config tidak ditemukan"
+      exit 1
+    fi
+
+    echo "=== Architecture ==="
+    grep -E 'CONFIG_ARM=|CONFIG_ARM_LPAE=|CONFIG_COMPAT=' "$CONFIG" || true
+
+    echo "=== KernelSU ==="
+    grep -E 'CONFIG_KSU=|CONFIG_KSU_MANUAL_HOOK=' "$CONFIG" || true
+
+    grep -q '^CONFIG_KSU=y$' "$CONFIG"
+    grep -q '^CONFIG_KSU_MANUAL_HOOK=y$' "$CONFIG"
+
+    echo "Configuration verification passed"
