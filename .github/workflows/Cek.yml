@@ -41,7 +41,7 @@ jobs:
           anykernel3: true
           anykernel3-device: ice
 
-            - name: Replace raw Image with ARM zImage and repack ZIP
+      - name: Replace raw Image with ARM zImage and repack ZIP
         run: |
           if [ -s kernel/out/arch/arm/boot/zImage-dtb ]; then
             KERNEL_IMG="kernel/out/arch/arm/boot/zImage-dtb"
