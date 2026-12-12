@@ -1,0 +1,44 @@
+name: Build DTB Only (ARM 32-bit)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build-dtb:
+    runs-on: ubuntu-20.04
+    steps:
+      - name: Checkout Kernel Source
+        uses: actions/checkout@v4
+        with:
+          depth: 1
+
+      - name: Install Toolchain & Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-arm-linux-gnueabihf device-tree-compiler bc bison flex libssl-dev make
+
+      - name: List Available DTS Files
+        run: |
+          echo "=== Daftar file .dts di arch/arm/boot/dts ==="
+          find arch/arm/boot/dts -name "*.dts" | sort
+
+      - name: Configure and Build DTBs
+        run: |
+          mkdir -p out
+          make O=out ARCH=arm CROSS_COMPILE=arm-linux-gnueabihf- ice_defconfig
+          make -j$(nproc) O=out ARCH=arm CROSS_COMPILE=arm-linux-gnueabihf- dtbs
+
+      - name: Collect Generated DTBs
+        run: |
+          mkdir -p dtb_output
+          find out/arch/arm/boot/dts -name "*.dtb" -exec cp -v {} dtb_output/ \;
+          echo "=== Hasil file .dtb ==="
+          ls -lh dtb_output/
+
+      - name: Upload DTB Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: compiled-dtbs-ice
+          path: dtb_output/*.dtb
+          if-no-files-found: warn
+          
