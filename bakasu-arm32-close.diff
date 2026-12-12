@@ -1,19 +1,31 @@
 diff --git a/kernel/compat/kernel_compat.h b/kernel/compat/kernel_compat.h
-index f08aee61..cfa7edda 100644
+index f08aee61..9c04578f 100644
 --- a/kernel/compat/kernel_compat.h
 +++ b/kernel/compat/kernel_compat.h
-@@ -141,7 +141,11 @@ static_assert(1 == 0, "Unsupported architecture!");
- #define __ksyscall_exp(func, arg) __ksyscall_concat(func, arg)
- #define ksyscall(...) __ksyscall_exp(ksyscall_, __ksyscall_count_args(__VA_ARGS__))(__VA_ARGS__)
- 
-+#if defined(__arm__) && LINUX_VERSION_CODE >= KERNEL_VERSION(4, 19, 0)
-+#define ksu_close_fd(fd) ({ __close_fd(current->files, fd); })
+@@ -66,6 +66,15 @@ static_assert(1 == 0, "Unsupported architecture!");
+  *
+  * usage: ksyscall(close, fd);
+  */
++#if defined(__arm__)
++#define ksyscall_0(name) ((long)KSU_SYS_PREFIX(name)())
++#define ksyscall_1(name, a) ((long)KSU_SYS_PREFIX(name)(a))
++#define ksyscall_2(name, a, b) ((long)KSU_SYS_PREFIX(name)(a, b))
++#define ksyscall_3(name, a, b, c) ((long)KSU_SYS_PREFIX(name)(a, b, c))
++#define ksyscall_4(name, a, b, c, d) ((long)KSU_SYS_PREFIX(name)(a, b, c, d))
++#define ksyscall_5(name, a, b, c, d, e) ((long)KSU_SYS_PREFIX(name)(a, b, c, d, e))
++#define ksyscall_6(name, a, b, c, d, e, f) ((long)KSU_SYS_PREFIX(name)(a, b, c, d, e, f))
 +#else
- #define ksu_close_fd(fd) ({ ksyscall(close, fd); })
+ #define __ksyscall(name, a, b, c, d, e, f)                                                                             \
+     ({                                                                                                                 \
+         extern long KSU_SYS_PREFIX(name)(const struct pt_regs *);                                                      \
+@@ -88,6 +97,7 @@ static_assert(1 == 0, "Unsupported architecture!");
+ #define ksyscall_4(name, a, b, c, d) __ksyscall(name, a, b, c, d, 0, 0)
+ #define ksyscall_5(name, a, b, c, d, e) __ksyscall(name, a, b, c, d, e, 0)
+ #define ksyscall_6(name, a, b, c, d, e, f) __ksyscall(name, a, b, c, d, e, f)
 +#endif
- #define ksu_sys_umount(mnt, flags) ({ ksyscall(umount, (char __user *)mnt, flags); })
  
- /*
+ #else
+ #define KSU_SYS_PREFIX(name) sys_##name
 diff --git a/kernel/tools/code_generation/preinit_runner/preinit_runner.mk b/kernel/tools/code_generation/preinit_runner/preinit_runner.mk
 index 42b032e6..586481f4 100644
 --- a/kernel/tools/code_generation/preinit_runner/preinit_runner.mk
