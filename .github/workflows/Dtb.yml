@@ -25,13 +25,23 @@ jobs:
 
       - name: Configure and Build DTBs
         run: |
+          # Hapus semua baris yang memanggil kernelsu di seluruh file Kconfig (termasuk subfolder)
+          find . -name "Kconfig*" -exec sed -i '/kernelsu/Id' {} +
+
+          # Cek apakah Makefile ada di root atau di subfolder kernel/
+          if [ -f kernel/Makefile ]; then
+            KDIR="kernel"
+          else
+            KDIR="."
+          fi
+
           mkdir -p out
-          make O=out ARCH=arm CROSS_COMPILE=arm-linux-gnueabihf- ice_defconfig
-          make -j$(nproc) O=out ARCH=arm CROSS_COMPILE=arm-linux-gnueabihf- dtbs
+          make -C "$KDIR" O="$(pwd)/out" ARCH=arm CROSS_COMPILE=arm-linux-gnueabihf- ice_defconfig
+          make -j$(nproc) -C "$KDIR" O="$(pwd)/out" ARCH=arm CROSS_COMPILE=arm-linux-gnueabihf- dtbs
+
 
       - name: Collect Generated DTBs
         run: |
-          sed -i '/kernelsu/d' drivers/Kconfig
           mkdir -p dtb_output
           find out/arch/arm/boot/dts -name "*.dtb" -exec cp -v {} dtb_output/ \;
           echo "=== Hasil file .dtb ==="
