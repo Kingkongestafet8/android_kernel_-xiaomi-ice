@@ -2,10 +2,7 @@ diff --git a/kernel/compat/kernel_compat.h b/kernel/compat/kernel_compat.h
 index f08aee61..9c04578f 100644
 --- a/kernel/compat/kernel_compat.h
 +++ b/kernel/compat/kernel_compat.h
-@@ -66,6 +66,15 @@ static_assert(1 == 0, "Unsupported architecture!");
-  *
-  * usage: ksyscall(close, fd);
-  */
+@@ -68,0 +69,9 @@ static_assert(1 == 0, "Unsupported architecture!");
 +#if defined(__arm__)
 +#define ksyscall_0(name) ((long)KSU_SYS_PREFIX(name)())
 +#define ksyscall_1(name, a) ((long)KSU_SYS_PREFIX(name)(a))
@@ -15,26 +12,25 @@ index f08aee61..9c04578f 100644
 +#define ksyscall_5(name, a, b, c, d, e) ((long)KSU_SYS_PREFIX(name)(a, b, c, d, e))
 +#define ksyscall_6(name, a, b, c, d, e, f) ((long)KSU_SYS_PREFIX(name)(a, b, c, d, e, f))
 +#else
- #define __ksyscall(name, a, b, c, d, e, f)                                                                             \
-     ({                                                                                                                 \
-         extern long KSU_SYS_PREFIX(name)(const struct pt_regs *);                                                      \
-@@ -88,6 +97,7 @@ static_assert(1 == 0, "Unsupported architecture!");
- #define ksyscall_4(name, a, b, c, d) __ksyscall(name, a, b, c, d, 0, 0)
- #define ksyscall_5(name, a, b, c, d, e) __ksyscall(name, a, b, c, d, e, 0)
- #define ksyscall_6(name, a, b, c, d, e, f) __ksyscall(name, a, b, c, d, e, f)
+@@ -90,0 +100 @@ static_assert(1 == 0, "Unsupported architecture!");
 +#endif
- 
- #else
- #define KSU_SYS_PREFIX(name) sys_##name
+diff --git a/kernel/hook/arm32/patch_memory.c b/kernel/hook/arm32/patch_memory.c
+index cd96d088..eb76ba97 100644
+--- a/kernel/hook/arm32/patch_memory.c
++++ b/kernel/hook/arm32/patch_memory.c
+@@ -109 +109 @@ unsigned long phys_from_virt(unsigned long addr, int *err)
+-#if LINUX_VERSION_CODE < KERNEL_VERSION(4, 8, 0) && !defined(CONFIG_ARM_LPAE)
++#if !defined(CONFIG_ARM_LPAE)
+@@ -126,0 +127,2 @@ unsigned long phys_from_virt(unsigned long addr, int *err)
++
++        pmd = sect_pmd;
+@@ -129,0 +132 @@ unsigned long phys_from_virt(unsigned long addr, int *err)
++#ifdef CONFIG_ARM_LPAE
+@@ -143,0 +147 @@ unsigned long phys_from_virt(unsigned long addr, int *err)
++#endif
 diff --git a/kernel/tools/code_generation/preinit_runner/preinit_runner.mk b/kernel/tools/code_generation/preinit_runner/preinit_runner.mk
 index 42b032e6..586481f4 100644
 --- a/kernel/tools/code_generation/preinit_runner/preinit_runner.mk
 +++ b/kernel/tools/code_generation/preinit_runner/preinit_runner.mk
-@@ -22,6 +22,7 @@ KSU_RUNNER_SRC := $(KSU_SRC)/preinit/runner
- KSU_RUNNER_TARGET_FLAGS := $(if $(strip $(CLANG_FLAGS)),$(CLANG_FLAGS), \
- 	$(filter --target=% --prefix=% --gcc-toolchain=% --sysroot=%, \
- 		$(KBUILD_CPPFLAGS) $(KBUILD_CFLAGS)))
+@@ -24,0 +25 @@ KSU_RUNNER_TARGET_FLAGS := $(if $(strip $(CLANG_FLAGS)),$(CLANG_FLAGS), \
 +KSU_RUNNER_TARGET_FLAGS += $(filter -march=% -mcpu=% -marm -mthumb, $(KBUILD_CFLAGS))
- 
- KSU_RUNNER_CFLAGS := $(KSU_RUNNER_TARGET_FLAGS) -std=gnu11 -Os -Wall \
- 	-nostdinc -isystem $(shell $(CC) -print-file-name=include) \

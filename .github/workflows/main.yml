@@ -22,7 +22,7 @@ jobs:
         run: |
           curl -fsSL https://raw.githubusercontent.com/Baka-SU/BakaSU/main/kernel/setup.sh -o "$RUNNER_TEMP/bakasu-setup.sh"
           bash "$RUNNER_TEMP/bakasu-setup.sh" main
-          git apply --directory=KernelSU bakasu-arm32-close.diff
+          git apply --unidiff-zero --directory=KernelSU bakasu-arm32-close.diff
 
       - name: Install ARM32 runtime
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends gcc-arm-linux-gnueabihf
