@@ -1,0 +1,16 @@
+diff --git a/kernel/compat/kernel_compat.h b/kernel/compat/kernel_compat.h
+index 0000000..0000000 100644
+--- a/kernel/compat/kernel_compat.h
++++ b/kernel/compat/kernel_compat.h
+@@ -141,7 +141,11 @@
+ #define __ksyscall_exp(func, arg) __ksyscall_concat(func, arg)
+ #define ksyscall(...) __ksyscall_exp(ksyscall_, __ksyscall_count_args(__VA_ARGS__))(__VA_ARGS__)
+ 
++#if defined(__arm__) && LINUX_VERSION_CODE >= KERNEL_VERSION(4, 19, 0)
++#define ksu_close_fd(fd) ({ __close_fd(current->files, fd); })
++#else
+ #define ksu_close_fd(fd) ({ ksyscall(close, fd); })
++#endif
+ #define ksu_sys_umount(mnt, flags) ({ ksyscall(umount, (char __user *)mnt, flags); })
+ 
+ /*
