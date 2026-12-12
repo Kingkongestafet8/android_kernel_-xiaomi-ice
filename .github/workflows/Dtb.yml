@@ -29,25 +29,19 @@ jobs:
 
           mkdir -p out dtb_output
           make -C "$KDIR" O="$(pwd)/out" ARCH=arm CROSS_COMPILE=arm-linux-gnueabihf- ice_defconfig
-          make -C "$KDIR" O="$(pwd)/out" ARCH=arm CROSS_COMPILE=arm-linux-gnueabihf- scripts
+          make -j$(nproc) -C "$KDIR" O="$(pwd)/out" ARCH=arm CROSS_COMPILE=arm-linux-gnueabihf- prepare
 
-          # Cari dan kompilasi langsung setiap file .dts mt6761 / ice menggunakan preprocessor C + dtc
-          for dts in $(find "$KDIR/arch/arm/boot/dts" -type f \( -name "*mt6761*.dts" -o -name "*ice*.dts" \)); do
-            base=$(basename "$dts" .dts)
-            echo "Compiling $dts -> ${base}.dtb"
-            cpp -nostdinc -I "$KDIR/include" -I "$KDIR/arch/arm/boot/dts" -I "$KDIR/arch/arm/boot/dts/include" -undef -x assembler-with-cpp "$dts" "out/${base}.dts.preprocessed"
-            dtc -I dts -O dtb -p 0x1000 -o "dtb_output/${base}.dtb" "out/${base}.dts.preprocessed"
-          done
+          DTS_FILE="$KDIR/arch/arm/boot/dts/mt6761.dts"
+          echo "Compiling $DTS_FILE -> mt6761.dtb"
+          cpp -nostdinc \
+            -I "$(pwd)/out/include" \
+            -I "$KDIR/include" \
+            -I "$KDIR/arch/arm/boot/dts" \
+            -I "$KDIR/arch/arm/boot/dts/include" \
+            -undef -x assembler-with-cpp "$DTS_FILE" "out/mt6761.dts.preprocessed"
 
+          dtc -I dts -O dtb -p 0x1000 -o "dtb_output/mt6761.dtb" "out/mt6761.dts.preprocessed"
           ls -lh dtb_output/
-
-          # Ambil root direktori kernel (3 tingkat di atas arch/arm/configs)
-          KDIR=$(dirname "$(dirname "$(dirname "$(dirname "$DEFCONFIG_PATH")")")")
-          echo "Menggunakan KDIR: $KDIR"
-
-          mkdir -p out
-          make -C "$KDIR" O="$(pwd)/out" ARCH=arm CROSS_COMPILE=arm-linux-gnueabihf- ice_defconfig
-          make -j$(nproc) -C "$KDIR" O="$(pwd)/out" ARCH=arm CROSS_COMPILE=arm-linux-gnueabihf- dtbs
 
       - name: Collect Generated DTBs
         run: |
