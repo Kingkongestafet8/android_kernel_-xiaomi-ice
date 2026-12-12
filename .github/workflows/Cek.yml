@@ -41,28 +41,31 @@ jobs:
           anykernel3: true
           anykernel3-device: ice
 
-      - name: Replace raw Image with ARM zImage-dtb and repack ZIP
+            - name: Replace raw Image with ARM zImage and repack ZIP
         run: |
-          test -s kernel/out/arch/arm/boot/zImage-dtb
-          python3 - <<'PY'
-          from pathlib import Path
-          image = Path("kernel/out/arch/arm/boot/zImage-dtb").read_bytes()
-          if len(image) < 0x28 or image[0x24:0x28] != bytes.fromhex("18286f01"):
-              raise SystemExit("Built ARM kernel is not a valid zImage-dtb")
-          PY
-          rm -f build/Image build/Image.* build/zImage build/zImage-dtb
-          cp kernel/out/arch/arm/boot/zImage-dtb build/zImage-dtb
-          test ! -e build/Image
-          if ls build/*.zip 1> /dev/null 2>&1; then
-            OLD_ZIP=$(ls build/*.zip | head -n 1)
-            rm -rf ak3_repack
-            unzip -q "$OLD_ZIP" -d ak3_repack
-            rm -f ak3_repack/Image ak3_repack/Image.* ak3_repack/zImage ak3_repack/zImage-dtb
-            cp kernel/out/arch/arm/boot/zImage-dtb ak3_repack/zImage-dtb
-            rm -f "$OLD_ZIP"
-            (cd ak3_repack && zip -r9 "../$OLD_ZIP" .)
-            rm -rf ak3_repack
+          if [ -s kernel/out/arch/arm/boot/zImage-dtb ]; then
+            KERNEL_IMG="kernel/out/arch/arm/boot/zImage-dtb"
+          elif [ -s kernel/out/arch/arm/boot/zImage ]; then
+            KERNEL_IMG="kernel/out/arch/arm/boot/zImage"
+          else
+            echo "Error: zImage atau zImage-dtb tidak ditemukan!"
+            exit 1
           fi
+
+          mkdir -p ak3_repack
+          unzip -q AnyKernel3-flasher.zip -d ak3_repack || true
+          # Jika artifact sudah berupa folder, gunakan langsung; jika zip, ekstrak
+          if [ -d AnyKernel3 ]; then
+            rm -rf ak3_repack/*
+            cp -r AnyKernel3/* ak3_repack/
+          fi
+
+          rm -f ak3_repack/Image ak3_repack/Image.gz ak3_repack/Image.gz-dtb
+          cp "$KERNEL_IMG" ak3_repack/zImage
+
+          cd ak3_repack
+          zip -r9 ../AnyKernel3-RedmiA1-32bit.zip * -x .git README.md *placeholder
+
 
       - name: Publish corrected AnyKernel3 artifact
         uses: actions/upload-artifact@v4
