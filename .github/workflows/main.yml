@@ -14,8 +14,11 @@ jobs:
     steps:
       - name: Checkout kernel source
         uses: actions/checkout@v4
+        with:
+          path: kernel
 
       - name: Set up BakaSU
+        working-directory: kernel
         run: |
           curl -fsSL https://raw.githubusercontent.com/Baka-SU/BakaSU/main/kernel/setup.sh -o "$RUNNER_TEMP/bakasu-setup.sh"
           bash "$RUNNER_TEMP/bakasu-setup.sh" main
@@ -25,7 +28,7 @@ jobs:
         env:
           KCFLAGS: "-Wno-error=strict-prototypes -Wno-error=unused-but-set-variable -gdwarf-4"
         with:
-          kernel-url: ./
+          kernel-url: ./kernel/
           config: ice_defconfig
           arch: arm
           ksu: false
