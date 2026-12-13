@@ -52,28 +52,57 @@ jobs:
 
           # Hapus symlink/folder kernelsu lama yang rusak
           rm -rf drivers/kernelsu KernelSU ReSukiSU KernelSU-Next
+          sed -i '/kernelsu/Id' drivers/Kconfig
 
-          # Opsi 1: ReSukiSU (mendukung kernel 4.19 non-GKI)
+          # Unduh dan jalankan setup ReSukiSU atau KernelSU-Next
           if curl -fsSL "https://raw.githubusercontent.com/ReSukiSU/ReSukiSU/main/kernel/setup.sh" -o setup_ksu.sh; then
             bash setup_ksu.sh
-          # Opsi 2: Fallback ke KernelSU-Next jika ReSukiSU tidak tersedia
           elif curl -fsSL "https://raw.githubusercontent.com/KernelSU-Next/KernelSU-Next/next/kernel/setup.sh" -o setup_ksu.sh; then
             bash setup_ksu.sh
           else
-            echo "Error: Gagal mengunduh setup.sh dari ReSukiSU maupun KernelSU-Next!"
+            echo "Error: Gagal mengunduh setup.sh!"
             exit 1
           fi
           rm -f setup_ksu.sh
+
+          # Pastikan hanya ada 1 baris source drivers/kernelsu/Kconfig sebelum endmenu
+          sed -i '/kernelsu/Id' drivers/Kconfig
+          sed -i '/^endmenu/i source "drivers/kernelsu/Kconfig"' drivers/Kconfig
+
+          # Ganti drivers/kernelsu/Kconfig agar 100% kompatibel dengan parser Kconfig Linux 4.19
+          cat << 'EOF' > drivers/kernelsu/Kconfig
+          menu "KernelSU"
+
+          config KSU
+          	tristate "KernelSU function support"
+          	depends on OVERLAY_FS
+          	default y
+          	help
+          	  Enable kernel-level root privileges on Android System.
+
+          config KSU_DEBUG
+          	bool "KernelSU debug mode"
+          	depends on KSU
+          	default n
+          	help
+          	  Enable KernelSU debug mode.
+
+          config KSU_MANUAL_HOOK
+          	bool "KernelSU manual hook support (for non-GKI 4.19)"
+          	depends on KSU
+          	default y
+          	help
+          	  Enable manual hook support for Linux 4.19 kernels without full kprobes.
+
+          endmenu
+          EOF
 
           # Aktifkan konfigurasi KSU di ice_defconfig
           DEFCONFIG_FILE="arch/arm/configs/ice_defconfig"
           sed -i '/CONFIG_KSU/d' "$DEFCONFIG_FILE"
           echo "CONFIG_KSU=y" >> "$DEFCONFIG_FILE"
           echo "CONFIG_KSU_DEBUG=n" >> "$DEFCONFIG_FILE"
-
-          # Verifikasi driver dan Kconfig terpasang
-          ls -ld drivers/kernelsu
-          grep -n "kernelsu" drivers/Kconfig
+          echo "CONFIG_KSU_MANUAL_HOOK=y" >> "$DEFCONFIG_FILE"
 
       - name: Build Kernel
         run: |
