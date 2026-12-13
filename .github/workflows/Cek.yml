@@ -46,23 +46,32 @@ jobs:
           KDIR=$(dirname "$(dirname "$(dirname "$(dirname "$DEFCONFIG_PATH")")")")
           echo "KDIR=$KDIR" >> $GITHUB_ENV
 
-      - name: Setup & Configure BakaSU
+      - name: Setup & Configure KernelSU (ReSukiSU / KernelSU-Next)
         run: |
           cd "$KDIR"
 
-          # Hapus symlink/folder kernelsu lama yang rusak sebelum menjalankan setup BakaSU
-          rm -rf drivers/kernelsu KernelSU BakaSU
+          # Hapus symlink/folder kernelsu lama yang rusak
+          rm -rf drivers/kernelsu KernelSU ReSukiSU KernelSU-Next
 
-          # Jalankan skrip setup resmi BakaSU (mengunduh & menautkan drivers/kernelsu + Kconfig)
-          curl -LSs "https://raw.githubusercontent.com/BakaSU-org/BakaSU/main/kernel/setup.sh" | bash -
+          # Opsi 1: ReSukiSU (mendukung kernel 4.19 non-GKI)
+          if curl -fsSL "https://raw.githubusercontent.com/ReSukiSU/ReSukiSU/main/kernel/setup.sh" -o setup_ksu.sh; then
+            bash setup_ksu.sh
+          # Opsi 2: Fallback ke KernelSU-Next jika ReSukiSU tidak tersedia
+          elif curl -fsSL "https://raw.githubusercontent.com/KernelSU-Next/KernelSU-Next/next/kernel/setup.sh" -o setup_ksu.sh; then
+            bash setup_ksu.sh
+          else
+            echo "Error: Gagal mengunduh setup.sh dari ReSukiSU maupun KernelSU-Next!"
+            exit 1
+          fi
+          rm -f setup_ksu.sh
 
-          # Pastikan opsi konfigurasi KernelSU/BakaSU aktif di ice_defconfig
+          # Aktifkan konfigurasi KSU di ice_defconfig
           DEFCONFIG_FILE="arch/arm/configs/ice_defconfig"
           sed -i '/CONFIG_KSU/d' "$DEFCONFIG_FILE"
           echo "CONFIG_KSU=y" >> "$DEFCONFIG_FILE"
           echo "CONFIG_KSU_DEBUG=n" >> "$DEFCONFIG_FILE"
 
-          # Verifikasi driver dan Kconfig BakaSU terpasang
+          # Verifikasi driver dan Kconfig terpasang
           ls -ld drivers/kernelsu
           grep -n "kernelsu" drivers/Kconfig
 
