@@ -37,17 +37,17 @@ jobs:
           git clone --depth=1 https://android.googlesource.com/platform/prebuilts/gcc/linux-x86/arm/arm-linux-androideabi-4.9 -b android-11.0.0_r48 /opt/gcc-arm
           echo "/opt/gcc-arm/bin" >> $GITHUB_PATH
 
-      - name: Setup ReSukiSU & Merge BakaSU Config
+      - name: Patch Kconfig, Setup ReSukiSU & Clean Defconfig
         run: |
           cd kernel
 
-          # 1. Unduh ReSukiSU jika folder drivers/kernelsu belum ada
+          # 1. Pasang ReSukiSU jika folder drivers/kernelsu belum ada
           if [ ! -d drivers/kernelsu ] || [ -z "$(ls -A drivers/kernelsu 2>/dev/null)" ]; then
             rm -rf drivers/kernelsu KernelSU ReSukiSU
             curl -fsSL "https://raw.githubusercontent.com/ReSukiSU/ReSukiSU/main/kernel/setup.sh" | bash - || true
           fi
 
-          # 2. Pastikan drivers/kernelsu/Kconfig ada dan kompatibel dengan parser Kconfig 4.19
+          # 2. Tulis ulang drivers/kernelsu/Kconfig agar 100% valid untuk parser Kconfig Linux 4.19
           mkdir -p drivers/kernelsu
           cat << 'EOF' > drivers/kernelsu/Kconfig
           menu "KernelSU"
@@ -84,19 +84,27 @@ jobs:
           sed -i -E 's/^(CONFIG_[A-Z0-9_]+)=n$/# \1 is not set/' arch/arm/configs/ice_defconfig
           sed -i '/\/\*/d' arch/arm/configs/ice_defconfig
 
+          # 5. Bersihkan komentar '#' di baris 640 proc-v7.S agar aman untuk semua assembler
+          sed -i '640s/#.*/\/* comment *\//' arch/arm/mm/proc-v7.S
+
       - name: Build Kernel (GCC 4.9)
         run: |
           cd kernel
           mkdir -p out
 
-          # Generate .config dasar dari ice_defconfig
-          make O=out ARCH=arm CROSS_COMPILE=arm-linux-androideabi- ice_defconfig
+          # 1. Generate .config dasar & cetak detail jika ada Kconfig sub-direktori yang rusak
+          if ! make O=out ARCH=arm CROSS_COMPILE=arm-linux-androideabi- ice_defconfig > defconfig.log 2>&1; then
+            echo "================ BARIS PENYEBAB ERROR KCONFIG ================"
+            grep -inE "error|abort|can't open|not found|unexpected|syntax|recursive|invalid|unknown" defconfig.log || head -n 60 defconfig.log
+            exit 1
+          fi
 
-          # Gabungkan ice_bakasu.config jika ada, lalu paksa opsi wajib 32-bit, LZMA, DTB, & KSU
+          # 2. Gabungkan arch/arm/configs/ice_bakasu.config jika tersedia di repo
           if [ -f arch/arm/configs/ice_bakasu.config ]; then
             ARCH=arm KCONFIG_CONFIG=out/.config scripts/kconfig/merge_config.sh -m -O out out/.config arch/arm/configs/ice_bakasu.config
           fi
 
+          # 3. Paksa aktifkan seluruh opsi wajib 32-bit, LZMA, Appended DTB, & KernelSU
           ./scripts/config --file out/.config \
             -e CONFIG_KERNEL_LZMA \
             -e CONFIG_ARM_APPENDED_DTB \
@@ -107,12 +115,12 @@ jobs:
 
           make O=out ARCH=arm CROSS_COMPILE=arm-linux-androideabi- olddefconfig
 
-          # Kompilasi Image mentah dengan GCC 4.9
+          # 4. Kompilasi Image mentah 32-bit dengan GCC 4.9
           make -j$(nproc) O=out ARCH=arm CROSS_COMPILE=arm-linux-androideabi- \
-            KCFLAGS="-Wno-error=strict-prototypes -Wno-error=unused-but-set-variable -Wno-int-conversion" \
+            KCFLAGS="-Wno-error=strict-prototypes -Wno-error=unused-but-set-variable -Wno-int-conversion -Wno-error=pointer-to-int-cast -Wno-error=int-to-pointer-cast" \
             Image
 
-          # Siapkan DTB
+          # 5. Siapkan DTB (pakai prebuilt mt6761.dtb jika ada, atau kompilasi dari mt6761.dts)
           PREBUILT_DTB=$(find . -path "*/arch/arm/boot/mt6761.dtb" | head -n 1)
           if [ -n "$PREBUILT_DTB" ] && [ -s "$PREBUILT_DTB" ]; then
             cp "$PREBUILT_DTB" out/mt6761.dtb
@@ -127,7 +135,6 @@ jobs:
           fi
 
           ls -lh out/arch/arm/boot/Image out/mt6761.dtb
-
 
       - name: Repack AnyKernel3 (LZMA for Kernel Flasher)
         run: |
@@ -186,3 +193,4 @@ jobs:
         with:
           name: AnyKernel3-ice-32bit-LZMA-BakaSU
           path: AnyKernel3-ice-32bit-LZMA-BakaSU.zip
+          
