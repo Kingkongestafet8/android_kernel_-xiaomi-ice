@@ -34,8 +34,10 @@ jobs:
 
       - name: Setup Android GCC 4.9 Toolchain (32-bit ARM)
         run: |
+          rm -rf /opt/gcc-arm
           git clone --depth=1 https://android.googlesource.com/platform/prebuilts/gcc/linux-x86/arm/arm-linux-androideabi-4.9 -b android-11.0.0_r48 /opt/gcc-arm
-          echo "/opt/gcc-arm/bin" >> $GITHUB_PATH
+          ln -sf /opt/gcc-arm/bin/* /usr/local/bin/
+          arm-linux-androideabi-gcc --version
 
       - name: Patch Kconfig, Setup ReSukiSU & Clean Defconfig
         run: |
@@ -84,15 +86,19 @@ jobs:
           sed -i -E 's/^(CONFIG_[A-Z0-9_]+)=n$/# \1 is not set/' arch/arm/configs/ice_defconfig
           sed -i '/\/\*/d' arch/arm/configs/ice_defconfig
 
-          # 5. Bersihkan komentar '#' di baris 640 proc-v7.S agar aman untuk semua assembler
+          # 5. Bersihkan komentar '#' di baris 640 proc-v7.S
           sed -i '640s/#.*/\/* comment *\//' arch/arm/mm/proc-v7.S
+
+          # 6. Cek & bersihkan sintaks modern di init/Kconfig baris 1-25
+          sed -n '1,25p' init/Kconfig
+          sed -i 's/\$(cc-option[^)]*)/n/g; s/\$(success[^)]*)/n/g' init/Kconfig
 
       - name: Build Kernel (GCC 4.9)
         run: |
           cd kernel
           mkdir -p out
 
-          # 1. Generate .config dasar & cetak detail jika ada Kconfig sub-direktori yang rusak
+          # 1. Generate .config dasar & cetak detail jika masih ada Kconfig yang rusak
           if ! make O=out ARCH=arm CROSS_COMPILE=arm-linux-androideabi- ice_defconfig > defconfig.log 2>&1; then
             echo "================ BARIS PENYEBAB ERROR KCONFIG ================"
             grep -inE "error|abort|can't open|not found|unexpected|syntax|recursive|invalid|unknown" defconfig.log || head -n 60 defconfig.log
@@ -104,7 +110,7 @@ jobs:
             ARCH=arm KCONFIG_CONFIG=out/.config scripts/kconfig/merge_config.sh -m -O out out/.config arch/arm/configs/ice_bakasu.config
           fi
 
-          # 3. Paksa aktifkan seluruh opsi wajib 32-bit, LZMA, Appended DTB, & KernelSU
+          # 3. Paksa aktifkan opsi wajib 32-bit, LZMA, Appended DTB, & KernelSU
           ./scripts/config --file out/.config \
             -e CONFIG_KERNEL_LZMA \
             -e CONFIG_ARM_APPENDED_DTB \
@@ -193,4 +199,3 @@ jobs:
         with:
           name: AnyKernel3-ice-32bit-LZMA-BakaSU
           path: AnyKernel3-ice-32bit-LZMA-BakaSU.zip
-          
