@@ -1,108 +1,153 @@
-# A simple action usage
-name: Build BakaSu
+name: Build Redmi A1 (ice) 32-bit LZMA + BakaSU
+
 on:
   workflow_dispatch:
 
 jobs:
-  Build-Kernel:
-    strategy:
-      fail-fast: false
-    runs-on: ubuntu-22.04
-    permissions:
-      contents: read
+  build-kernel:
+    runs-on: ubuntu-latest
+    container:
+      image: ubuntu:20.04
+      options: --privileged
+
+    env:
+      DEBIAN_FRONTEND: noninteractive
+      ARCH: arm
+      SUBARCH: arm
+      KBUILD_BUILD_USER: malnarchy
+      KBUILD_BUILD_HOST: github
 
     steps:
-      - name: Checkout kernel source
+      - name: Install Dependencies
+        run: |
+          apt-get update
+          apt-get install -y \
+            bc bison build-essential ccache curl flex git \
+            libssl-dev libncurses5-dev lzma xz-utils zip unzip \
+            device-tree-compiler python2 python3 ca-certificates file
+
+      - name: Checkout Kernel Source
         uses: actions/checkout@v4
         with:
-          path: kernel
+          submodules: recursive
 
-      - name: Set up BakaSU
-        working-directory: kernel
+      - name: Setup Android GCC 4.9 Toolchain (32-bit ARM)
         run: |
-          curl -fsSL https://raw.githubusercontent.com/Baka-SU/BakaSU/main/kernel/setup.sh -o "$RUNNER_TEMP/bakasu-setup.sh"
-          bash "$RUNNER_TEMP/bakasu-setup.sh" main
-          git apply --unidiff-zero --directory=KernelSU bakasu-arm32-close.diff
+          git clone --depth=1 https://android.googlesource.com/platform/prebuilts/gcc/linux-x86/arm/arm-linux-androideabi-4.9 -b android-11.0.0_r48 /opt/gcc-arm
+          echo "/opt/gcc-arm/bin" >> $GITHUB_PATH
 
-      - name: Install ARM32 runtime
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends gcc-arm-linux-gnueabihf zip unzip
+      - name: Detect Kernel Root Directory
+        run: |
+          DEFCONFIG_PATH=$(find . -path "*/arch/arm/configs/ice_defconfig" | head -n 1)
+          if [ -z "$DEFCONFIG_PATH" ]; then
+            echo "Error: ice_defconfig tidak ditemukan!"
+            exit 1
+          fi
+          KDIR=$(dirname "$(dirname "$(dirname "$(dirname "$DEFCONFIG_PATH")")")")
+          echo "KDIR=$KDIR" >> $GITHUB_ENV
+
+      - name: Setup & Configure BakaSU
+        run: |
+          cd "$KDIR"
+
+          # Hapus symlink/folder kernelsu lama yang rusak sebelum menjalankan setup BakaSU
+          rm -rf drivers/kernelsu KernelSU BakaSU
+
+          # Jalankan skrip setup resmi BakaSU (mengunduh & menautkan drivers/kernelsu + Kconfig)
+          curl -LSs "https://raw.githubusercontent.com/BakaSU-org/BakaSU/main/kernel/setup.sh" | bash -
+
+          # Pastikan opsi konfigurasi KernelSU/BakaSU aktif di ice_defconfig
+          DEFCONFIG_FILE="arch/arm/configs/ice_defconfig"
+          sed -i '/CONFIG_KSU/d' "$DEFCONFIG_FILE"
+          echo "CONFIG_KSU=y" >> "$DEFCONFIG_FILE"
+          echo "CONFIG_KSU_DEBUG=n" >> "$DEFCONFIG_FILE"
+
+          # Verifikasi driver dan Kconfig BakaSU terpasang
+          ls -ld drivers/kernelsu
+          grep -n "kernelsu" drivers/Kconfig
 
       - name: Build Kernel
-        uses: malnarchy/kernel_build_action@copilot/arm32-compiler-selection
-        env:
-          KCFLAGS: "-Wno-error=strict-prototypes -Wno-error=unused-but-set-variable -gdwarf-4"
-        with:
-          kernel-url: ./kernel/
-          config: ice_defconfig
-          arch: arm
-          ksu: false
-          merge-configs: '["arch/arm/configs/ice_bakasu.config"]'
-          disable-lto: true
-          anykernel3: true
-          anykernel3-device: ice
-          
-      - name: Repack AnyKernel3 with zImage-dtb and DTB
+        run: |
+          mkdir -p out
+          make -C "$KDIR" O="$(pwd)/out" ARCH=arm CROSS_COMPILE=arm-linux-androideabi- ice_defconfig
+
+          # Pastikan CONFIG_KSU tetap aktif di .config hasil generate
+          ./"$KDIR"/scripts/config --file out/.config -e CONFIG_KSU
+          make -C "$KDIR" O="$(pwd)/out" ARCH=arm CROSS_COMPILE=arm-linux-androideabi- olddefconfig
+
+          make -j$(nproc) -C "$KDIR" O="$(pwd)/out" ARCH=arm CROSS_COMPILE=arm-linux-androideabi- Image
+
+          # Gunakan mt6761.dtb yang sudah ada di repo atau kompilasi dari mt6761.dts
+          PREBUILT_DTB=$(find . -path "*/arch/arm/boot/mt6761.dtb" | head -n 1)
+          if [ -n "$PREBUILT_DTB" ] && [ -s "$PREBUILT_DTB" ]; then
+            cp "$PREBUILT_DTB" out/mt6761.dtb
+          else
+            DTS_FILE="$KDIR/arch/arm/boot/dts/mt6761.dts"
+            cpp -nostdinc \
+              -I "$(pwd)/out/include" \
+              -I "$KDIR/include" \
+              -I "$KDIR/arch/arm/boot/dts" \
+              -I "$KDIR/arch/arm/boot/dts/include" \
+              -undef -x assembler-with-cpp "$DTS_FILE" "out/mt6761.dts.preprocessed"
+            dtc -I dts -O dtb -p 0x1000 -o "out/mt6761.dtb" "out/mt6761.dts.preprocessed"
+          fi
+
+          ls -lh out/arch/arm/boot/Image out/mt6761.dtb
+
+      - name: Package AnyKernel3 for Kernel Flasher (LZMA)
         run: |
           rm -rf ak3_repack && mkdir -p ak3_repack
-
-          # 1. Clone langsung sumber AnyKernel3 (ganti URL dengan repo AnyKernel3 Anda jika ada)
           git clone --depth=1 https://github.com/osm0sis/AnyKernel3.git ak3_repack
 
-          # Jika Anda memakai repo AnyKernel3 milik sendiri yang sudah diset untuk Redmi A1 (ice),
-          # hapus tanda # pada baris di bawah dan beri tanda # pada baris osm0sis di atas:
-          # git clone --depth=1 https://github.com/malnarchy/AnyKernel3.git ak3_repack
+          cat << 'EOF' > ak3_repack/anykernel.sh
+          ### AnyKernel3 Ramdisk Mod Script
+          ## osm0sis @ xda-developers
 
-          # 2. Konfigurasi otomatis anykernel.sh untuk Xiaomi Redmi A1 (ice) jika masih default osm0sis
-          sed -i 's/do.devicecheck=1/do.devicecheck=1/' ak3_repack/anykernel.sh
-          sed -i 's/device.name1=maguro/device.name1=ice/' ak3_repack/anykernel.sh
-          sed -i 's/device.name2=toro/device.name2=water/' ak3_repack/anykernel.sh
-          sed -i 's|block=/dev/block/platform/omap/omap_hsmmc.0/by-name/boot;|block=auto;|g' ak3_repack/anykernel.sh
-          sed -i 's/is_slot_device=0;/is_slot_device=auto;/g' ak3_repack/anykernel.sh
+          ### AnyKernel setup
+          properties() { '
+          kernel.string=Malnarchy Kernel Redmi A1 (ice) 32-bit LZMA + BakaSU
+          do.devicecheck=1
+          do.modules=0
+          do.systemless=1
+          do.cleanup=1
+          do.cleanuponabort=0
+          device.name1=ice
+          device.name2=water
+          device.name3=
+          device.name4=
+          device.name5=
+          supported.versions=
+          supported.patchlevels=
+          '; }
 
-          # 3. Bersihkan file kernel/dtb lama jika ada
-          rm -f ak3_repack/Image ak3_repack/Image.gz ak3_repack/Image.gz-dtb ak3_repack/zImage ak3_repack/zImage-dtb ak3_repack/dtb
+          ### AnyKernel install
+          block=auto;
+          is_slot_device=auto;
+          ramdisk_compression=auto;
+          patch_vbmeta_flag=auto;
 
-          # 4. Cari zImage dan mt6761.dtb lalu gabungkan menjadi zImage-dtb
-          ZIMAGE_SRC=$(find . -path "*/arch/arm/boot/zImage" | head -n 1)
-          DTB_SRC=$(find . -path "*/arch/arm/boot/mt6761.dtb" | head -n 1)
+          . tools/ak3-core.sh;
 
-          if [ ! -s "$ZIMAGE_SRC" ]; then
-            echo "Error: zImage tidak ditemukan!"
-            exit 1
-          fi
-          if [ ! -s "$DTB_SRC" ]; then
-            echo "Error: mt6761.dtb tidak ditemukan!"
-            exit 1
-          fi
+          dump_boot;
+          write_boot;
+          EOF
 
-          cat "$ZIMAGE_SRC" "$DTB_SRC" > ak3_repack/zImage-dtb
-          cp "$DTB_SRC" ak3_repack/dtb
+          chmod 755 ak3_repack/anykernel.sh
 
-          # 5. Verifikasi isi folder sebelum dikompres menjadi ZIP
-          echo "=== Isi Paket AnyKernel3 Final ==="
+          # Kompresi Image mentah ke LZMA sesuai Boot format: lzma
+          lzma -9 -c out/arch/arm/boot/Image > out/Image.lzma
+          cat out/Image.lzma out/mt6761.dtb > ak3_repack/Image.lzma-dtb
+          cp out/mt6761.dtb ak3_repack/dtb
+
+          echo "=== Verifikasi Isi ZIP Final ==="
           ls -la ak3_repack/
+          file ak3_repack/Image.lzma-dtb
 
           cd ak3_repack
-          zip -r9 ../AnyKernel3-RedmiA1-ice-32bit.zip . -x "*.git*" "README.md" "*placeholder"
+          zip -r9 ../AnyKernel3-ice-32bit-LZMA-BakaSU.zip . -x "*.git*" "README.md" "*placeholder"
 
-      - name: Upload Final AnyKernel3 ZIP
+      - name: Upload Kernel Flasher ZIP
         uses: actions/upload-artifact@v4
         with:
-          name: AnyKernel3-RedmiA1-ice-32bit
-          path: AnyKernel3-RedmiA1-ice-32bit.zip
-
-
-      - name: Upload Final AnyKernel3 ZIP
-        uses: actions/upload-artifact@v4
-        with:
-          name: AnyKernel3-RedmiA1-ice-32bit
-          path: AnyKernel3-RedmiA1-ice-32bit.zip
-
-
-      - name: Publish corrected AnyKernel3 artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: Anykernel3-flasher
-          path: build/
-          if-no-files-found: error
-          overwrite: true
+          name: AnyKernel3-ice-32bit-LZMA-BakaSU
+          path: AnyKernel3-ice-32bit-LZMA-BakaSU.zip
