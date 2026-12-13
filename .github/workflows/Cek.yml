@@ -40,28 +40,64 @@ jobs:
           disable-lto: true
           anykernel3: true
           anykernel3-device: ice
-
+          
       - name: Repack AnyKernel3 with zImage-dtb and DTB
         run: |
           rm -rf ak3_repack && mkdir -p ak3_repack
-          cp -r AnyKernel3/* ak3_repack/
-          rm -f ak3_repack/Image ak3_repack/Image.gz ak3_repack/Image.gz-dtb ak3_repack/zImage ak3_repack/zImage-dtb ak3_repack/dtb
 
-          # Cari mt6761.dtb dari folder arch/arm/boot di repo
-          DTB_SRC=$(find . -path "*/arch/arm/boot/mt6761.dtb" | head -n 1)
+          # 1. Cari sumber AnyKernel3 (baik dari folder hasil clone maupun file .zip)
+          AK3_ZIP=$(find . -maxdepth 3 -name "*AnyKernel3*.zip" | head -n 1)
+          AK3_DIR=$(find . -maxdepth 3 -type d -name "AnyKernel3" | head -n 1)
 
-          if [ ! -s "$DTB_SRC" ]; then
-            echo "Error: mt6761.dtb tidak ditemukan di arch/arm/boot!"
+          if [ -n "$AK3_ZIP" ] && [ -s "$AK3_ZIP" ]; then
+            echo "Mengekstrak dari ZIP: $AK3_ZIP"
+            unzip -oq "$AK3_ZIP" -d ak3_repack
+          elif [ -n "$AK3_DIR" ] && [ -d "$AK3_DIR" ]; then
+            echo "Menyalin dari folder: $AK3_DIR"
+            cp -r "$AK3_DIR"/* ak3_repack/
+          else
+            echo "Error: Sumber AnyKernel3 tidak ditemukan!"
             exit 1
           fi
 
-          # Gabungkan zImage hasil build + mt6761.dtb menjadi zImage-dtb
+          # 2. Jika hasil ekstrak bersarang di dalam subfolder, pindahkan ke root ak3_repack
+          if [ ! -f ak3_repack/anykernel.sh ]; then
+            NESTED_SH=$(find ak3_repack -name "anykernel.sh" | head -n 1)
+            if [ -n "$NESTED_SH" ]; then
+              NESTED_DIR=$(dirname "$NESTED_SH")
+              mv "$NESTED_DIR"/* ak3_repack/
+            else
+              echo "Error: anykernel.sh tidak ditemukan setelah ekstraksi!"
+              exit 1
+            fi
+          fi
+
+          # 3. Bersihkan file kernel/dtb lama dari bawaan action
+          rm -f ak3_repack/Image ak3_repack/Image.gz ak3_repack/Image.gz-dtb ak3_repack/zImage ak3_repack/zImage-dtb ak3_repack/dtb
+
+          # 4. Gabungkan zImage + mt6761.dtb menjadi zImage-dtb dan sertakan dtb
+          DTB_SRC=$(find . -path "*/arch/arm/boot/mt6761.dtb" | head -n 1)
+          if [ ! -s "$DTB_SRC" ]; then
+            echo "Error: mt6761.dtb tidak ditemukan!"
+            exit 1
+          fi
+
           cat kernel/out/arch/arm/boot/zImage "$DTB_SRC" > ak3_repack/zImage-dtb
           cp "$DTB_SRC" ak3_repack/dtb
 
-          ls -lh ak3_repack/
+          # 5. Verifikasi isi sebelum dikompres
+          echo "=== Struktur Final ak3_repack ==="
+          ls -la ak3_repack/
+
           cd ak3_repack
-          zip -r9 ../AnyKernel3-RedmiA1-ice-32bit.zip * -x .git README.md *placeholder
+          zip -r9 ../AnyKernel3-RedmiA1-ice-32bit.zip . -x "*.git*" "README.md" "*placeholder"
+
+      - name: Upload Final AnyKernel3 ZIP
+        uses: actions/upload-artifact@v4
+        with:
+          name: AnyKernel3-RedmiA1-ice-32bit
+          path: AnyKernel3-RedmiA1-ice-32bit.zip
+
 
       - name: Publish corrected AnyKernel3 artifact
         uses: actions/upload-artifact@v4
