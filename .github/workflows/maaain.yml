@@ -19,25 +19,25 @@ jobs:
           path: kernel
           submodules: recursive
 
-      - name: Setup BakaSU / KernelSU Driver
+      - name: Setup ReSukiSU Driver
         run: |
           cd kernel
-          # Jika folder drivers/kernelsu kosong atau tidak ada Kconfig, isi dengan ReSukiSU / KernelSU
+
+          # Perbaiki komentar '#' pada baris 640 proc-v7.S yang ditolak assembler Clang
+          sed -i '640s/#.*/\/* comment *\//' arch/arm/mm/proc-v7.S
+
+          # Pasang ReSukiSU jika drivers/kernelsu/Kconfig belum ada di repo
           if [ ! -f drivers/kernelsu/Kconfig ]; then
             rm -rf drivers/kernelsu KernelSU ReSukiSU
-            if curl -fsSL "https://raw.githubusercontent.com/ReSukiSU/ReSukiSU/main/kernel/setup.sh" -o setup_ksu.sh; then
-              bash setup_ksu.sh
-            elif curl -fsSL "https://raw.githubusercontent.com/KernelSU-Next/KernelSU-Next/next/kernel/setup.sh" -o setup_ksu.sh; then
-              bash setup_ksu.sh
-            fi
-            rm -f setup_ksu.sh
+            curl -fsSL "https://raw.githubusercontent.com/ReSukiSU/ReSukiSU/main/kernel/setup.sh" | bash -
           fi
 
-          # Pastikan tidak ada duplikasi baris source drivers/kernelsu/Kconfig di drivers/Kconfig
+          # Pastikan tidak ada duplikasi source drivers/kernelsu/Kconfig di drivers/Kconfig
           sed -i '/drivers\/kernelsu\/Kconfig/d' drivers/Kconfig
           sed -i '/^endmenu/i source "drivers/kernelsu/Kconfig"' drivers/Kconfig
 
-          # Verifikasi file Kconfig benar-benar ada
+          # Verifikasi baris 640 proc-v7.S dan Kconfig
+          sed -n '638,642p' arch/arm/mm/proc-v7.S
           ls -lh drivers/kernelsu/Kconfig
 
       - name: Build Kernel
