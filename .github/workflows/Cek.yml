@@ -107,15 +107,34 @@ jobs:
       - name: Build Kernel
         run: |
           mkdir -p out
-          make -C "$KDIR" O="$(pwd)/out" ARCH=arm CROSS_COMPILE=arm-linux-androideabi- ice_defconfig
+          DEFCONFIG_FILE="$KDIR/arch/arm/configs/ice_defconfig"
 
-          # Pastikan CONFIG_KSU tetap aktif di .config hasil generate
-          ./"$KDIR"/scripts/config --file out/.config -e CONFIG_KSU
-          make -C "$KDIR" O="$(pwd)/out" ARCH=arm CROSS_COMPILE=arm-linux-androideabi- olddefconfig
+          # 1. Perbaiki baris =n di ice_defconfig menjadi format standar Kconfig (# CONFIG_... is not set)
+          sed -i -E 's/^(CONFIG_[A-Z0-9_]+)=n$/# \1 is not set/' "$DEFCONFIG_FILE"
+
+          # 2. Hapus komentar C-style /* ... */ di dalam defconfig yang mengganggu parser
+          sed -i '/\/\*/d' "$DEFCONFIG_FILE"
+
+          # 3. Aktifkan dukungan LZMA, Appended DTB, 32-bit Binder, dan KernelSU
+          sed -i '/CONFIG_KERNEL_/d;/CONFIG_ARM_APPENDED_DTB/d;/CONFIG_ANDROID_BINDER_IPC_32BIT/d;/CONFIG_KSU/d' "$DEFCONFIG_FILE"
+          cat << 'EOF' >> "$DEFCONFIG_FILE"
+          CONFIG_KERNEL_LZMA=y
+          CONFIG_ARM_APPENDED_DTB=y
+          CONFIG_ANDROID_BINDER_IPC_32BIT=y
+          CONFIG_KSU=y
+          CONFIG_KSU_DEBUG=n
+          CONFIG_KSU_MANUAL_HOOK=y
+          EOF
+
+          # 4. Jalankan ice_defconfig dan tangkap error detail jika masih gagal
+          if ! make -C "$KDIR" O="$(pwd)/out" ARCH=arm CROSS_COMPILE=arm-linux-androideabi- ice_defconfig > defconfig.log 2>&1; then
+            echo "=== PENYEBAB ERROR ICE_DEFCONFIG ==="
+            grep -inE "error|abort|can't open|not found|unexpected|syntax|recursive" defconfig.log || head -n 60 defconfig.log
+            exit 1
+          fi
 
           make -j$(nproc) -C "$KDIR" O="$(pwd)/out" ARCH=arm CROSS_COMPILE=arm-linux-androideabi- Image
 
-          # Gunakan mt6761.dtb yang sudah ada di repo atau kompilasi dari mt6761.dts
           PREBUILT_DTB=$(find . -path "*/arch/arm/boot/mt6761.dtb" | head -n 1)
           if [ -n "$PREBUILT_DTB" ] && [ -s "$PREBUILT_DTB" ]; then
             cp "$PREBUILT_DTB" out/mt6761.dtb
@@ -129,8 +148,6 @@ jobs:
               -undef -x assembler-with-cpp "$DTS_FILE" "out/mt6761.dts.preprocessed"
             dtc -I dts -O dtb -p 0x1000 -o "out/mt6761.dtb" "out/mt6761.dts.preprocessed"
           fi
-
-          ls -lh out/arch/arm/boot/Image out/mt6761.dtb
 
       - name: Package AnyKernel3 for Kernel Flasher (LZMA)
         run: |
