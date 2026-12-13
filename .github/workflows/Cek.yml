@@ -57,8 +57,6 @@ jobs:
           # Unduh dan jalankan setup ReSukiSU atau KernelSU-Next
           if curl -fsSL "https://raw.githubusercontent.com/ReSukiSU/ReSukiSU/main/kernel/setup.sh" -o setup_ksu.sh; then
             bash setup_ksu.sh
-          elif curl -fsSL "https://raw.githubusercontent.com/KernelSU-Next/KernelSU-Next/next/kernel/setup.sh" -o setup_ksu.sh; then
-            bash setup_ksu.sh
           else
             echo "Error: Gagal mengunduh setup.sh!"
             exit 1
