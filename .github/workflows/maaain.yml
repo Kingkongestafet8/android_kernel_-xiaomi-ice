@@ -44,6 +44,8 @@ jobs:
         uses: malnarchy/kernel_build_action@copilot/arm32-compiler-selection
         env:
           KCFLAGS: "-Wno-error=strict-prototypes -Wno-error=unused-but-set-variable -gdwarf-4"
+          LLVM_IAS: "0"
+          CLANG_TRIPLE: "arm-linux-androideabi-"
         with:
           kernel-url: ./kernel/
           config: ice_defconfig
@@ -53,6 +55,7 @@ jobs:
           disable-lto: true
           anykernel3: true
           anykernel3-device: ice
+
 
       - name: Repack AnyKernel3 to LZMA Format for Kernel Flasher
         run: |
