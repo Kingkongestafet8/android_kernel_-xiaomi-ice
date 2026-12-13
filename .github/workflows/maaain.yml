@@ -1,0 +1,114 @@
+name: Build Redmi A1 (ice) 32-bit LZMA + BakaSU
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build-kernel:
+    runs-on: ubuntu-20.04
+    steps:
+      - name: Checkout Kernel Source
+        uses: actions/checkout@v4
+        with:
+          path: kernel
+          submodules: recursive
+
+      - name: Build Kernel
+        uses: malnarchy/kernel_build_action@copilot/arm32-compiler-selection
+        env:
+          KCFLAGS: "-Wno-error=strict-prototypes -Wno-error=unused-but-set-variable -gdwarf-4"
+        with:
+          kernel-url: ./kernel/
+          config: ice_defconfig
+          arch: arm
+          ksu: false
+          merge-configs: '["arch/arm/configs/ice_bakasu.config"]'
+          disable-lto: true
+          anykernel3: true
+          anykernel3-device: ice
+
+      - name: Repack AnyKernel3 to LZMA Format for Kernel Flasher
+        run: |
+          rm -rf ak3_repack && mkdir -p ak3_repack
+          git clone --depth=1 https://github.com/osm0sis/AnyKernel3.git ak3_repack
+
+          # Konfigurasi anykernel.sh khusus Redmi A1 (ice) untuk APK Kernel Flasher
+          cat << 'EOF' > ak3_repack/anykernel.sh
+          ### AnyKernel3 Ramdisk Mod Script
+          ## osm0sis @ xda-developers
+
+          ### AnyKernel setup
+          properties() { '
+          kernel.string=Malnarchy Kernel Redmi A1 (ice) 32-bit LZMA + BakaSU
+          do.devicecheck=1
+          do.modules=0
+          do.systemless=1
+          do.cleanup=1
+          do.cleanuponabort=0
+          device.name1=ice
+          device.name2=water
+          device.name3=
+          device.name4=
+          device.name5=
+          supported.versions=
+          supported.patchlevels=
+          '; }
+
+          ### AnyKernel install
+          block=auto;
+          is_slot_device=auto;
+          ramdisk_compression=auto;
+          patch_vbmeta_flag=auto;
+
+          . tools/ak3-core.sh;
+
+          dump_boot;
+          write_boot;
+          EOF
+
+          chmod 755 ak3_repack/anykernel.sh
+
+          # Cari file Image mentah & DTB yang sudah berhasil dibangun oleh kernel_build_action
+          RAW_IMAGE=$(find . -path "*/arch/arm/boot/Image" | head -n 1)
+          DTB_SRC=$(find . -path "*/arch/arm/boot/mt6761.dtb" | head -n 1)
+
+          # Fallback: jika mt6761.dtb tidak otomatis ter-build, kompilasi langsung dari mt6761.dts
+          if [ -z "$DTB_SRC" ] || [ ! -s "$DTB_SRC" ]; then
+            sudo apt-get update && sudo apt-get install -y device-tree-compiler lzma file
+            OUT_DIR=$(dirname "$(dirname "$(dirname "$(dirname "$RAW_IMAGE")")")")
+            DTS_FILE="kernel/arch/arm/boot/dts/mt6761.dts"
+            cpp -nostdinc \
+              -I "$OUT_DIR/include" \
+              -I "kernel/include" \
+              -I "kernel/arch/arm/boot/dts" \
+              -I "kernel/arch/arm/boot/dts/include" \
+              -undef -x assembler-with-cpp "$DTS_FILE" "mt6761.dts.preprocessed"
+            dtc -I dts -O dtb -p 0x1000 -o "mt6761.dtb" "mt6761.dts.preprocessed"
+            DTB_SRC="$(pwd)/mt6761.dtb"
+          else
+            sudo apt-get update && sudo apt-get install -y lzma file
+          fi
+
+          if [ -z "$RAW_IMAGE" ] || [ ! -s "$RAW_IMAGE" ]; then
+            echo "Error: File Image mentah tidak ditemukan!"
+            exit 1
+          fi
+
+          # Kompresi Image mentah ke LZMA (sesuai Boot format: lzma) & gabungkan dengan DTB
+          lzma -9 -c "$RAW_IMAGE" > Image.lzma
+          cat Image.lzma "$DTB_SRC" > ak3_repack/Image.lzma-dtb
+          cp "$DTB_SRC" ak3_repack/dtb
+
+          echo "=== Verifikasi Paket Final Kernel Flasher ==="
+          ls -lh ak3_repack/
+          file ak3_repack/Image.lzma-dtb
+
+          cd ak3_repack
+          zip -r9 ../AnyKernel3-ice-32bit-LZMA-BakaSU.zip . -x "*.git*" "README.md" "*placeholder"
+
+      - name: Upload Kernel Flasher ZIP (LZMA)
+        uses: actions/upload-artifact@v4
+        with:
+          name: AnyKernel3-ice-32bit-LZMA-BakaSU
+          path: AnyKernel3-ice-32bit-LZMA-BakaSU.zip
+          
