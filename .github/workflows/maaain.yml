@@ -1,4 +1,4 @@
-name: Build Redmi A1 (ice) 32-bit LZMA + BakaSU
+name: Build Redmi A1 (ice) 32-bit GCC 4.9 LZMA + BakaSU
 
 on:
   workflow_dispatch:
@@ -6,12 +6,25 @@ on:
 jobs:
   build-kernel:
     runs-on: ubuntu-latest
+    container:
+      image: ubuntu:20.04
+      options: --privileged
+
+    env:
+      DEBIAN_FRONTEND: noninteractive
+      ARCH: arm
+      SUBARCH: arm
+      KBUILD_BUILD_USER: malnarchy
+      KBUILD_BUILD_HOST: github
+
     steps:
-      - name: Checkout Kernel Source
-        uses: actions/checkout@v4
-        with:
-          path: kernel
-          submodules: recursive
+      - name: Install Build Dependencies
+        run: |
+          apt-get update
+          apt-get install -y \
+            bc bison build-essential ccache curl flex git \
+            libssl-dev libncurses5-dev lzma xz-utils zip unzip \
+            device-tree-compiler python2 python3 ca-certificates file
 
       - name: Checkout Kernel Source
         uses: actions/checkout@v4
@@ -19,57 +32,83 @@ jobs:
           path: kernel
           submodules: recursive
 
-      - name: Setup ReSukiSU Driver
+      - name: Setup Android GCC 4.9 Toolchain (32-bit ARM)
+        run: |
+          git clone --depth=1 https://android.googlesource.com/platform/prebuilts/gcc/linux-x86/arm/arm-linux-androideabi-4.9 -b android-11.0.0_r48 /opt/gcc-arm
+          echo "/opt/gcc-arm/bin" >> $GITHUB_PATH
+
+      - name: Setup ReSukiSU & Merge BakaSU Config
         run: |
           cd kernel
 
-          # Perbaiki komentar '#' pada baris 640 proc-v7.S yang ditolak assembler Clang
-          sed -i '640s/#.*/\/* comment *\//' arch/arm/mm/proc-v7.S
-
-          # Pasang ReSukiSU jika drivers/kernelsu/Kconfig belum ada di repo
+          # 1. Pasang ReSukiSU jika drivers/kernelsu/Kconfig belum ada
           if [ ! -f drivers/kernelsu/Kconfig ]; then
             rm -rf drivers/kernelsu KernelSU ReSukiSU
             curl -fsSL "https://raw.githubusercontent.com/ReSukiSU/ReSukiSU/main/kernel/setup.sh" | bash -
           fi
 
-          # Pastikan tidak ada duplikasi source drivers/kernelsu/Kconfig di drivers/Kconfig
+          # 2. Pastikan hanya ada 1 baris source drivers/kernelsu/Kconfig di drivers/Kconfig
           sed -i '/drivers\/kernelsu\/Kconfig/d' drivers/Kconfig
           sed -i '/^endmenu/i source "drivers/kernelsu/Kconfig"' drivers/Kconfig
 
-          # Verifikasi baris 640 proc-v7.S dan Kconfig
-          sed -n '638,642p' arch/arm/mm/proc-v7.S
-          ls -lh drivers/kernelsu/Kconfig
+          # 3. Bersihkan komentar C-style & baris =n pada ice_defconfig agar lolos parser Kconfig
+          sed -i -E 's/^(CONFIG_[A-Z0-9_]+)=n$/# \1 is not set/' arch/arm/configs/ice_defconfig
+          sed -i '/\/\*/d' arch/arm/configs/ice_defconfig
 
-      - name: Build Kernel
-        uses: malnarchy/kernel_build_action@copilot/arm32-compiler-selection
-        env:
-          KCFLAGS: "-Wno-error=strict-prototypes -Wno-error=unused-but-set-variable -gdwarf-4"
-          LLVM_IAS: "0"
-          CLANG_TRIPLE: "arm-linux-androideabi-"
-        with:
-          kernel-url: ./kernel/
-          config: ice_defconfig
-          arch: arm
-          ksu: false
-          merge-configs: '["arch/arm/configs/ice_bakasu.config"]'
-          disable-lto: true
-          anykernel3: true
-          anykernel3-device: ice
+          # 4. Pastikan opsi wajib 32-bit, LZMA, Appended DTB, dan KSU aktif
+          cat << 'EOF' >> arch/arm/configs/ice_defconfig
+          CONFIG_KERNEL_LZMA=y
+          CONFIG_ARM_APPENDED_DTB=y
+          CONFIG_ANDROID_BINDER_IPC_32BIT=y
+          CONFIG_KSU=y
+          CONFIG_KSU_DEBUG=n
+          CONFIG_KSU_MANUAL_HOOK=y
+          EOF
 
+          # 5. Gabungkan dengan ice_bakasu.config jika tersedia di repo
+          if [ -f arch/arm/configs/ice_bakasu.config ]; then
+            ARCH=arm scripts/kconfig/merge_config.sh -m arch/arm/configs/ice_defconfig arch/arm/configs/ice_bakasu.config
+            mv .config arch/arm/configs/ice_defconfig
+          fi
 
-      - name: Repack AnyKernel3 to LZMA Format for Kernel Flasher
+      - name: Build Kernel (GCC 4.9)
+        run: |
+          cd kernel
+          mkdir -p out
+
+          make O=out ARCH=arm CROSS_COMPILE=arm-linux-androideabi- ice_defconfig
+          make -j$(nproc) O=out ARCH=arm CROSS_COMPILE=arm-linux-androideabi- \
+            KCFLAGS="-Wno-error=strict-prototypes -Wno-error=unused-but-set-variable -Wno-int-conversion" \
+            Image
+
+          # Siapkan DTB (pakai prebuilt mt6761.dtb jika ada, atau kompilasi dari mt6761.dts)
+          PREBUILT_DTB=$(find . -path "*/arch/arm/boot/mt6761.dtb" | head -n 1)
+          if [ -n "$PREBUILT_DTB" ] && [ -s "$PREBUILT_DTB" ]; then
+            cp "$PREBUILT_DTB" out/mt6761.dtb
+          else
+            cpp -nostdinc \
+              -I "out/include" \
+              -I "include" \
+              -I "arch/arm/boot/dts" \
+              -I "arch/arm/boot/dts/include" \
+              -undef -x assembler-with-cpp "arch/arm/boot/dts/mt6761.dts" "out/mt6761.dts.preprocessed"
+            dtc -I dts -O dtb -p 0x1000 -o "out/mt6761.dtb" "out/mt6761.dts.preprocessed"
+          fi
+
+          ls -lh out/arch/arm/boot/Image out/mt6761.dtb
+
+      - name: Repack AnyKernel3 (LZMA for Kernel Flasher)
         run: |
           rm -rf ak3_repack && mkdir -p ak3_repack
           git clone --depth=1 https://github.com/osm0sis/AnyKernel3.git ak3_repack
 
-          # Konfigurasi anykernel.sh khusus Redmi A1 (ice) untuk APK Kernel Flasher
           cat << 'EOF' > ak3_repack/anykernel.sh
           ### AnyKernel3 Ramdisk Mod Script
           ## osm0sis @ xda-developers
 
           ### AnyKernel setup
           properties() { '
-          kernel.string=Malnarchy Kernel Redmi A1 (ice) 32-bit LZMA + BakaSU
+          kernel.string=Malnarchy Kernel Redmi A1 (ice) 32-bit GCC4.9 LZMA + BakaSU
           do.devicecheck=1
           do.modules=0
           do.systemless=1
@@ -98,36 +137,10 @@ jobs:
 
           chmod 755 ak3_repack/anykernel.sh
 
-          # Cari file Image mentah & DTB yang sudah berhasil dibangun oleh kernel_build_action
-          RAW_IMAGE=$(find . -path "*/arch/arm/boot/Image" | head -n 1)
-          DTB_SRC=$(find . -path "*/arch/arm/boot/mt6761.dtb" | head -n 1)
-
-          # Fallback: jika mt6761.dtb tidak otomatis ter-build, kompilasi langsung dari mt6761.dts
-          if [ -z "$DTB_SRC" ] || [ ! -s "$DTB_SRC" ]; then
-            sudo apt-get update && sudo apt-get install -y device-tree-compiler lzma file
-            OUT_DIR=$(dirname "$(dirname "$(dirname "$(dirname "$RAW_IMAGE")")")")
-            DTS_FILE="kernel/arch/arm/boot/dts/mt6761.dts"
-            cpp -nostdinc \
-              -I "$OUT_DIR/include" \
-              -I "kernel/include" \
-              -I "kernel/arch/arm/boot/dts" \
-              -I "kernel/arch/arm/boot/dts/include" \
-              -undef -x assembler-with-cpp "$DTS_FILE" "mt6761.dts.preprocessed"
-            dtc -I dts -O dtb -p 0x1000 -o "mt6761.dtb" "mt6761.dts.preprocessed"
-            DTB_SRC="$(pwd)/mt6761.dtb"
-          else
-            sudo apt-get update && sudo apt-get install -y lzma file
-          fi
-
-          if [ -z "$RAW_IMAGE" ] || [ ! -s "$RAW_IMAGE" ]; then
-            echo "Error: File Image mentah tidak ditemukan!"
-            exit 1
-          fi
-
           # Kompresi Image mentah ke LZMA (sesuai Boot format: lzma) & gabungkan dengan DTB
-          lzma -9 -c "$RAW_IMAGE" > Image.lzma
-          cat Image.lzma "$DTB_SRC" > ak3_repack/Image.lzma-dtb
-          cp "$DTB_SRC" ak3_repack/dtb
+          lzma -9 -c kernel/out/arch/arm/boot/Image > Image.lzma
+          cat Image.lzma kernel/out/mt6761.dtb > ak3_repack/Image.lzma-dtb
+          cp kernel/out/mt6761.dtb ak3_repack/dtb
 
           echo "=== Verifikasi Paket Final Kernel Flasher ==="
           ls -lh ak3_repack/
@@ -136,9 +149,8 @@ jobs:
           cd ak3_repack
           zip -r9 ../AnyKernel3-ice-32bit-LZMA-BakaSU.zip . -x "*.git*" "README.md" "*placeholder"
 
-      - name: Upload Kernel Flasher ZIP (LZMA)
+      - name: Upload Kernel Flasher ZIP
         uses: actions/upload-artifact@v4
         with:
           name: AnyKernel3-ice-32bit-LZMA-BakaSU
           path: AnyKernel3-ice-32bit-LZMA-BakaSU.zip
-          
