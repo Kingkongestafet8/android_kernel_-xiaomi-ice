@@ -27,15 +27,24 @@ jobs:
       - name: Install ARM32 runtime
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends gcc-arm-linux-gnueabihf
 
-      - name: Print patch_memory.c lines 55-280
+      - name: Fix BakaSU arm32 patch_memory.c syntax bug
         working-directory: kernel
         run: |
           FILE="drivers/kernelsu/hook/arm32/patch_memory.c"
-          if [ -f "$FILE" ]; then
-            nl -ba "$FILE" | sed -n '55,280p'
-          else
-            echo "File tidak ditemukan di $FILE"
-          fi
+          python3 -c '
+          from pathlib import Path
+          p = Path("'"$FILE"'")
+          txt = p.read_text()
+          old = """#ifdef CONFIG_ARM_LPAE
+                  }
+              }
+          #endif"""
+          new = """        }
+              }
+          #endif"""
+          assert old in txt, "Target blok tidak ditemukan"
+          p.write_text(txt.replace(old, new, 1))
+          '
          
       - name: Build Kernel
         uses: malnarchy/kernel_build_action@copilot/arm32-compiler-selection
