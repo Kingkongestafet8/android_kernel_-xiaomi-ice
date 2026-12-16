@@ -27,15 +27,15 @@ jobs:
       - name: Install ARM32 runtime
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends gcc-arm-linux-gnueabihf
 
-      - name: Disable broken arm32 patch_memory in KernelSU Makefile
+      - name: Print patch_memory.c lines 55-280
         working-directory: kernel
         run: |
-          for mk in drivers/kernelsu/Makefile KernelSU/kernel/Makefile; do
-            if [ -f "$mk" ]; then
-              sed -i 's|hook/arm32/patch_memory.o||g' "$mk"
-              echo "Patched $mk"
-            fi
-          done
+          FILE="drivers/kernelsu/hook/arm32/patch_memory.c"
+          if [ -f "$FILE" ]; then
+            nl -ba "$FILE" | sed -n '55,280p'
+          else
+            echo "File tidak ditemukan di $FILE"
+          fi
          
       - name: Build Kernel
         uses: malnarchy/kernel_build_action@copilot/arm32-compiler-selection
