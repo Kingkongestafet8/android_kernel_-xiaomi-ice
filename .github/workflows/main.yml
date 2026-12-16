@@ -28,11 +28,14 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends gcc-arm-linux-gnueabihf
 
       - name: Disable broken arm32 patch_memory in KernelSU Makefile
+        working-directory: kernel
         run: |
-         KSU_MK="drivers/kernelsu/Makefile"
-         if [ -f "$KSU_MK" ]; then
-         sed -i 's|hook/arm32/patch_memory.o||g' "$KSU_MK"
-         fi
+          for mk in drivers/kernelsu/Makefile KernelSU/kernel/Makefile; do
+            if [ -f "$mk" ]; then
+              sed -i 's|hook/arm32/patch_memory.o||g' "$mk"
+              echo "Patched $mk"
+            fi
+          done
          
       - name: Build Kernel
         uses: malnarchy/kernel_build_action@copilot/arm32-compiler-selection
