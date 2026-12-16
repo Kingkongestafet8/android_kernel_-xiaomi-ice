@@ -27,13 +27,13 @@ jobs:
       - name: Install ARM32 runtime
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends gcc-arm-linux-gnueabihf
 
-      - name: Fix missing brace in arm32 patch_memory.c
+      - name: Disable broken arm32 patch_memory in KernelSU Makefile
         run: |
-         FILE="drivers/kernelsu/hook/arm32/patch_memory.c"
-         if [ -f "$FILE" ]; then
-         sed -i '273i }' "$FILE"
+         KSU_MK="drivers/kernelsu/Makefile"
+         if [ -f "$KSU_MK" ]; then
+         sed -i 's|hook/arm32/patch_memory.o||g' "$KSU_MK"
          fi
-
+         
       - name: Build Kernel
         uses: malnarchy/kernel_build_action@copilot/arm32-compiler-selection
         env:
